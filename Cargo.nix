@@ -20,6 +20,11 @@
   #   build of each dependency (and their test builds another one), like
   #   cargo's `resolver.feature-unification = "workspace"`.
 , featureUnification ? "package"
+  # Cargo's feature resolver version: "1", "2" or "3", read from Cargo.toml
+  # (`resolver`, else implied by the edition). "2" and "3" resolve the features
+  # of build dependencies, proc-macros and their dependencies separately from
+  # those of the crates built for the target, "1" merges them.
+, resolverVersion ? "3"
   # If true, throw errors instead of issueing deprecation warnings.
 , strictDeprecation ? false
   # Elements to add to the `-C target-feature=` argument passed to `rustc`
@@ -77,12 +82,41 @@ rec {
 
 
   # A derivation that joins the outputs of all workspace members together.
-  allWorkspaceMembers = pkgs.symlinkJoin {
+  #
+  # `allWorkspaceMembers.members."${crateName}"` is the derivation of a single
+  # member, identical to workspaceMembers."${crateName}".build. All members
+  # share the derivations of the crates they have in common, which makes
+  # evaluating many members much cheaper than evaluating each `.build`:
+  #
+  # * With featureUnification = "workspace", all members' builds share one
+  #   lazily memoized crate table anyway (`internal.workspaceBuiltRustCrates`).
+  # * Otherwise `internal.builtRustCratesForRoots` resolves the features of
+  #   all members and instantiates each distinct crate once; evaluating any
+  #   one member then resolves the dependency graphs of all of them.
+  #
+  # Members use `rootFeatures`; there is no per-member `.override`.
+  allWorkspaceMembers =
+    let
+      members =
+        let
+          builtByPackageId =
+            if featureUnification == "workspace" then
+              internal.workspaceBuiltRustCrates.build.crates
+            else
+              internal.builtRustCratesForRoots {
+                packageIds = builtins.map (m: m.packageId) (builtins.attrValues workspaceMembers);
+                features = rootFeatures;
+                buildRustCrateForPkgsFunc = internal.buildRustCrateForPkgsWithOverrides defaultCrateOverrides;
+                runTests = false;
+              };
+        in
+        builtins.mapAttrs (_: m: builtByPackageId.${m.packageId}) workspaceMembers;
+    in
+    pkgs.symlinkJoin {
       name = "all-workspace-members";
-      paths =
-        let members = builtins.attrValues workspaceMembers;
-        in builtins.map (m: m.build) members;
-  };
+      paths = builtins.attrValues members;
+      passthru = { inherit members; };
+    };
 
   #
   # "internal" ("private") attributes that may change in every new version of crate2nix.
@@ -104,9 +138,9 @@ rec {
         crateName = "aho-corasick";
         version = "1.1.5";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1fhjkp2nbs7gg4y1b68hpc8028rpax8aiscfh9b60q78m4pn90n9";
         libName = "aho_corasick";
-        license = "Unlicense OR MIT";
         authors = [
           "Andrew Gallant <jamslam@gmail.com>"
         ];
@@ -130,9 +164,9 @@ rec {
         crateName = "alloca";
         version = "0.4.0";
         edition = "2021";
+        readme = "README.md";
         crateBin = [];
         sha256 = "1x6p4387rz6j7h342kp3b7bgvqzyl9mibf959pkfk9xflrgd19z5";
-        license = "MIT";
         authors = [
           "Adel Prokurov <adel.prokurov@gmail.com>"
           "StackOverflowExcept1on"
@@ -150,8 +184,8 @@ rec {
         crateName = "anes";
         version = "0.1.6";
         edition = "2018";
+        readme = "README.md";
         sha256 = "16bj1ww1xkwzbckk32j2pnbn5vk6wgsl3q4p3j9551xbcarwnijb";
-        license = "MIT OR Apache-2.0";
         authors = [
           "Robert Vojta <rvojta@me.com>"
         ];
@@ -165,8 +199,8 @@ rec {
         crateName = "anstyle";
         version = "1.0.14";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0030szmgj51fxkic1hpakxxgappxzwm6m154a3gfml83lq63l2wl";
-        license = "MIT OR Apache-2.0";
         features = {
           "default" = [ "std" ];
         };
@@ -176,8 +210,8 @@ rec {
         crateName = "autocfg";
         version = "1.5.1";
         edition = "2015";
+        readme = "README.md";
         sha256 = "0lqasy5i30flcgih1b50kvsk6z32g09r1q4ql7q81pj6228jy0zj";
-        license = "Apache-2.0 OR MIT";
         authors = [
           "Josh Stone <cuviper@gmail.com>"
         ];
@@ -187,8 +221,8 @@ rec {
         crateName = "bitflags";
         version = "2.13.2";
         edition = "2021";
+        readme = "README.md";
         sha256 = "01hbgjwvid66850fzi76mvn5f2bqycx6sf165ng1kfjqq9bl1v9x";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The Rust Project Developers"
         ];
@@ -203,8 +237,8 @@ rec {
         crateName = "bumpalo";
         version = "3.20.3";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0jc6va3nwcqikm7chnpdv1s87my3gs2j7g1sc7g3k91brg3arxbj";
-        license = "MIT OR Apache-2.0";
         authors = [
           "Nick Fitzgerald <fitzgen@gmail.com>"
         ];
@@ -219,8 +253,8 @@ rec {
         crateName = "cast";
         version = "0.3.0";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1dbyngbyz2qkk0jn2sxil8vrz3rnpcj142y184p9l4nbl9radcip";
-        license = "MIT OR Apache-2.0";
         authors = [
           "Jorge Aparicio <jorge@japaric.io>"
         ];
@@ -231,8 +265,8 @@ rec {
         crateName = "cc";
         version = "1.9.0";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1pz4mvzdqmskrkiyp7hzvmqfnfqnx92a764y5zmlj975r1xgcyw7";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "find-msvc-tools";
@@ -251,9 +285,9 @@ rec {
         crateName = "cfg-if";
         version = "1.0.5";
         edition = "2018";
+        readme = "README.md";
         sha256 = "0026j56901nzjraap3da0a8njw42j66zcxnn6s2s9aa5bcblhxjf";
         libName = "cfg_if";
-        license = "MIT OR Apache-2.0";
         authors = [
           "Alex Crichton <alex@alexcrichton.com>"
         ];
@@ -266,8 +300,8 @@ rec {
         crateName = "ciborium";
         version = "0.2.2";
         edition = "2021";
+        readme = "README.md";
         sha256 = "03hgfw4674im1pdqblcp77m7rc8x2v828si5570ga5q9dzyrzrj2";
-        license = "Apache-2.0";
         authors = [
           "Nathaniel McCallum <npmccallum@profian.com>"
         ];
@@ -298,9 +332,9 @@ rec {
         crateName = "ciborium-io";
         version = "0.2.2";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0my7s5g24hvp1rs1zd1cxapz94inrvqpdf1rslrvxj8618gfmbq5";
         libName = "ciborium_io";
-        license = "Apache-2.0";
         authors = [
           "Nathaniel McCallum <npmccallum@profian.com>"
         ];
@@ -313,9 +347,9 @@ rec {
         crateName = "ciborium-ll";
         version = "0.2.2";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1n8g4j5rwkfs3rzfi6g1p7ngmz6m5yxsksryzf5k72ll7mjknrjp";
         libName = "ciborium_ll";
-        license = "Apache-2.0";
         authors = [
           "Nathaniel McCallum <npmccallum@profian.com>"
         ];
@@ -338,9 +372,9 @@ rec {
         crateName = "clap";
         version = "4.6.7";
         edition = "2024";
+        readme = "README.md";
         crateBin = [];
         sha256 = "0il98y2rfw75984ck59znd4n592p07bxz8yy3a9blddb02rpd25a";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "clap_builder";
@@ -376,8 +410,8 @@ rec {
         crateName = "clap_builder";
         version = "4.6.7";
         edition = "2024";
+        readme = "README.md";
         sha256 = "0kbhai5rv1vj9r4np52g2b9fmhvy3y82digs9v40c57bgbxrf1zc";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "anstyle";
@@ -406,16 +440,16 @@ rec {
         crateName = "clap_lex";
         version = "1.1.1";
         edition = "2024";
+        readme = "README.md";
         sha256 = "11k4m4ngn39iz39lnq6nn6kyxzp62mnm1d86qfad3q0vlk33n4qw";
-        license = "MIT OR Apache-2.0";
 
       };
       "criterion" = rec {
         crateName = "criterion";
         version = "0.8.2";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1wwq9pfildrkqgb5pq3mwmv297kvvsizkx7m6sjzk4i4mar4c04m";
-        license = "Apache-2.0 OR MIT";
         authors = [
           "Jorge Aparicio <japaricious@gmail.com>"
           "Brook Heisler <brookheisler@gmail.com>"
@@ -518,9 +552,9 @@ rec {
         crateName = "criterion-plot";
         version = "0.8.2";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1si9mrnzgs0123mr6d5pmhxq29rxph2q6pbvwjal6mav9wphmn6q";
         libName = "criterion_plot";
-        license = "Apache-2.0 OR MIT";
         authors = [
           "Jorge Aparicio <japaricious@gmail.com>"
           "Brook Heisler <brookheisler@gmail.com>"
@@ -541,9 +575,9 @@ rec {
         crateName = "crossbeam-deque";
         version = "0.8.8";
         edition = "2021";
+        readme = "README.md";
         sha256 = "06kip6ay8wcx5y4flg6wxbnyd44ay8308c8lf8y3iglh6v3kybv2";
         libName = "crossbeam_deque";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "crossbeam-epoch";
@@ -566,9 +600,9 @@ rec {
         crateName = "crossbeam-epoch";
         version = "0.9.21";
         edition = "2021";
+        readme = "README.md";
         sha256 = "17bdp2linl0milbmx00s3bda3fphgc85im1gqwa3p6hhhw39hx6w";
         libName = "crossbeam_epoch";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "crossbeam-utils";
@@ -589,9 +623,9 @@ rec {
         crateName = "crossbeam-utils";
         version = "0.8.23";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1ilan2nw7fvka8hki80fr57a5dgd4mvcsvwq60437j6yvlwyw7m3";
         libName = "crossbeam_utils";
-        license = "MIT OR Apache-2.0";
         features = {
           "default" = [ "std" ];
           "loom" = [ "dep:loom" ];
@@ -602,8 +636,8 @@ rec {
         crateName = "crunchy";
         version = "0.2.4";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1mbp5navim2qr3x48lyvadqblcxc1dm0lqr0swrkkwy2qblvw3s6";
-        license = "MIT";
         authors = [
           "Eira Fransham <jackefransham@gmail.com>"
         ];
@@ -616,8 +650,8 @@ rec {
         crateName = "either";
         version = "1.19.0";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1gjq21g0sgk5ylpj85zafcinwhh3jj91i6drhb4278vw2v17370f";
-        license = "MIT OR Apache-2.0";
         features = {
           "default" = [ "std" ];
           "serde" = [ "dep:serde" ];
@@ -629,17 +663,17 @@ rec {
         crateName = "find-msvc-tools";
         version = "0.1.15";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0j5sh4lb7g8xh6kd67s0vz037ah5hlp9f2rbgbg9f41rqmf92rhw";
         libName = "find_msvc_tools";
-        license = "MIT OR Apache-2.0";
 
       };
       "futures" = rec {
         crateName = "futures";
         version = "0.3.34";
         edition = "2018";
+        readme = "README.md";
         sha256 = "18yhwmbdalhz2z9i1vm10hy2v0cfm82dkgcb6vr2msxazfix4ccs";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "futures-channel";
@@ -701,9 +735,9 @@ rec {
         crateName = "futures-channel";
         version = "0.3.34";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1i4kwcanpaphn1ax62ci3nx176kglxqx0gnhzqpqdr1rkpbf7ydi";
         libName = "futures_channel";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "futures-core";
@@ -730,9 +764,9 @@ rec {
         crateName = "futures-core";
         version = "0.3.34";
         edition = "2018";
+        readme = "README.md";
         sha256 = "0pjgv4fx0np6hrs5sz5a2phabwv0z70yr51v03injbi44bjrkmlj";
         libName = "futures_core";
-        license = "MIT OR Apache-2.0";
         features = {
           "default" = [ "std" ];
           "portable-atomic" = [ "dep:portable-atomic" ];
@@ -744,9 +778,9 @@ rec {
         crateName = "futures-executor";
         version = "0.3.34";
         edition = "2018";
+        readme = "README.md";
         sha256 = "0cjl3y7jgg60wwb96ikxj23r6q91ylvx8v675yychv1w3b7lf6q3";
         libName = "futures_executor";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "futures-core";
@@ -775,9 +809,9 @@ rec {
         crateName = "futures-io";
         version = "0.3.34";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1v9z6wj92ra18kpv0xig21hgpzrvcwmcr8fszyzh64yyay0zmh2k";
         libName = "futures_io";
-        license = "MIT OR Apache-2.0";
         features = {
           "default" = [ "std" ];
         };
@@ -790,7 +824,6 @@ rec {
         sha256 = "0i0czvcvsqq4hrccibq2f23004si5z34zjwdxfmqhlrmm15nbfcz";
         procMacro = true;
         libName = "futures_macro";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "proc-macro2";
@@ -812,9 +845,9 @@ rec {
         crateName = "futures-sink";
         version = "0.3.34";
         edition = "2018";
+        readme = "README.md";
         sha256 = "07cfvrgc3vxk6sw5g8a8dnrm1mzg6d5mwy08ywa1sgyhyxml4i0r";
         libName = "futures_sink";
-        license = "MIT OR Apache-2.0";
         features = {
           "default" = [ "std" ];
           "std" = [ "alloc" ];
@@ -825,9 +858,9 @@ rec {
         crateName = "futures-task";
         version = "0.3.34";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1zfilqs8nwlfqz4prk7ihvpp5avvzins87ibzlxzq5fhs7ipshfd";
         libName = "futures_task";
-        license = "MIT OR Apache-2.0";
         features = {
           "default" = [ "std" ];
           "std" = [ "alloc" ];
@@ -838,9 +871,9 @@ rec {
         crateName = "futures-util";
         version = "0.3.34";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1g3r9ghzq7c2fh34lis43i72xavk9p84npgfwgb5vfpqcwjajl0d";
         libName = "futures_util";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "futures-channel";
@@ -927,8 +960,8 @@ rec {
         crateName = "half";
         version = "2.7.1";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0jyq42xfa6sghc397mx84av7fayd4xfxr4jahsqv90lmjr5xi8kf";
-        license = "MIT OR Apache-2.0";
         authors = [
           "Kathryn Long <squeeself@gmail.com>"
         ];
@@ -970,9 +1003,9 @@ rec {
         crateName = "indoc";
         version = "2.0.8";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1lc4agds9bqf3lin6kkz2jgmahaqwrkaq1fkij5fpzvcg68jcyx3";
         procMacro = true;
-        license = "MIT OR Apache-2.0";
         authors = [
           "David Tolnay <dtolnay@gmail.com>"
         ];
@@ -994,8 +1027,8 @@ rec {
         crateName = "itertools";
         version = "0.13.0";
         edition = "2018";
+        readme = "README.md";
         sha256 = "11hiy3qzl643zcigknclh446qb9zlg4dpdzfkjaa9q9fqpgyfgj1";
-        license = "MIT OR Apache-2.0";
         authors = [
           "bluss"
         ];
@@ -1016,8 +1049,8 @@ rec {
         crateName = "itoa";
         version = "1.0.18";
         edition = "2021";
+        readme = "README.md";
         sha256 = "10jnd1vpfkb8kj38rlkn2a6k02afvj3qmw054dfpzagrpl6achlg";
-        license = "MIT OR Apache-2.0";
         authors = [
           "David Tolnay <dtolnay@gmail.com>"
         ];
@@ -1029,9 +1062,9 @@ rec {
         crateName = "js-sys";
         version = "0.3.106";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1icwmpjw54lb7vg5926k5y4y5jbiih0zxhwgjwnzn475v90xk0vq";
         libName = "js_sys";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The wasm-bindgen Developers"
         ];
@@ -1063,8 +1096,8 @@ rec {
         crateName = "lazy_static";
         version = "1.5.1";
         edition = "2015";
+        readme = "README.md";
         sha256 = "1yqaqmp510xw2ldpw88mx9b5s5qj8flb4rw0wd9ks1zpk9j0z1r0";
-        license = "MIT OR Apache-2.0";
         authors = [
           "Marvin Löbel <loebel.marvin@gmail.com>"
         ];
@@ -1077,8 +1110,8 @@ rec {
         crateName = "libc";
         version = "0.2.191";
         edition = "2021";
+        readme = "README.md";
         sha256 = "02i4j7pjh129y92rijaia4576131fa2xjsii1dc3c1fnlv4qgkb5";
-        license = "MIT OR Apache-2.0";
         features = {
           "default" = [ "std" ];
           "rustc-dep-of-std" = [ "align" "rustc-std-workspace-core" ];
@@ -1091,8 +1124,8 @@ rec {
         crateName = "log";
         version = "0.4.34";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1ihkzn0m33ab79fcl4mkb04n5iwqzbxzyw7l7hazqkffaqzbvy7r";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The Rust Project Developers"
         ];
@@ -1117,8 +1150,8 @@ rec {
         crateName = "matchers";
         version = "0.2.0";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1sasssspdj2vwcwmbq3ra18d3qniapkimfcbr47zmx6750m5llni";
-        license = "MIT";
         authors = [
           "Eliza Weisman <eliza@buoyant.io>"
         ];
@@ -1138,8 +1171,8 @@ rec {
         crateName = "memchr";
         version = "2.8.3";
         edition = "2021";
+        readme = "README.md";
         sha256 = "161xa63ipfanf8v3nb82xd5hqgydv55nzw59wyngqbz6alfaz2yg";
-        license = "Unlicense OR MIT";
         authors = [
           "Andrew Gallant <jamslam@gmail.com>"
           "bluss"
@@ -1158,9 +1191,9 @@ rec {
         crateName = "nu-ansi-term";
         version = "0.50.3";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1ra088d885lbd21q1bxgpqdlk1zlndblmarn948jz2a40xsbjmvr";
         libName = "nu_ansi_term";
-        license = "MIT";
         authors = [
           "ogham@bsago.me"
           "Ryan Scheel (Havvy) <ryan.havvy@gmail.com>"
@@ -1187,9 +1220,9 @@ rec {
         crateName = "num-traits";
         version = "0.2.19";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0h984rhdkkqd4ny9cif7y2azl3xdfb7768hb9irhpsch4q3gq787";
         libName = "num_traits";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The Rust Project Developers"
         ];
@@ -1209,8 +1242,8 @@ rec {
         crateName = "once_cell";
         version = "1.21.4";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0l1v676wf71kjg2khch4dphwh1jp3291ffiymr2mvy1kxd5kwz4z";
-        license = "MIT OR Apache-2.0";
         authors = [
           "Aleksey Kladov <aleksey.kladov@gmail.com>"
         ];
@@ -1229,8 +1262,8 @@ rec {
         crateName = "oorandom";
         version = "11.1.5";
         edition = "2018";
+        readme = "README.md";
         sha256 = "07mlf13z453fq01qff38big1lh83j8l6aaglf63ksqzzqxc0yyfn";
-        license = "MIT";
         authors = [
           "Simon Heath <icefox@dreamquest.io>"
         ];
@@ -1240,8 +1273,8 @@ rec {
         crateName = "page_size";
         version = "0.6.0";
         edition = "2015";
+        readme = "README.md";
         sha256 = "1nj0rrwpvagagssljbm29ww1iyrrg15p1q4sk70r2cfi9qcv5m9h";
-        license = "MIT/Apache-2.0";
         authors = [
           "Philip Woods <elzairthesorcerer@gmail.com>"
         ];
@@ -1267,17 +1300,17 @@ rec {
         crateName = "pin-project-lite";
         version = "0.2.17";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1kfmwvs271si96zay4mm8887v5khw0c27jc9srw1a75ykvgj54x8";
         libName = "pin_project_lite";
-        license = "Apache-2.0 OR MIT";
 
       };
       "plotters" = rec {
         crateName = "plotters";
         version = "0.3.7";
         edition = "2018";
+        readme = "README.md";
         sha256 = "0ixpy9svpmr2rkzkxvvdpysjjky4gw104d73n7pi2jbs7m06zsss";
-        license = "MIT";
         authors = [
           "Hao Hou <haohou302@gmail.com>"
         ];
@@ -1337,9 +1370,9 @@ rec {
         crateName = "plotters-backend";
         version = "0.3.7";
         edition = "2018";
+        readme = "README.md";
         sha256 = "0ahpliim4hrrf7d4ispc2hwr7rzkn6d6nf7lyyrid2lm28yf2hnz";
         libName = "plotters_backend";
-        license = "MIT";
         authors = [
           "Hao Hou <haohou302@gmail.com>"
         ];
@@ -1349,9 +1382,9 @@ rec {
         crateName = "plotters-svg";
         version = "0.3.7";
         edition = "2018";
+        readme = "README.md";
         sha256 = "0w56sxaa2crpasa1zj0bhxzihlapqfkncggavyngg0w86anf5fji";
         libName = "plotters_svg";
-        license = "MIT";
         authors = [
           "Hao Hou <haohou302@gmail.com>"
         ];
@@ -1370,9 +1403,9 @@ rec {
         crateName = "proc-macro2";
         version = "1.0.107";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1nb6ly8kp65f724kj73ippc7lvydss24sm2vagk6qpklpg4pwplq";
         libName = "proc_macro2";
-        license = "MIT OR Apache-2.0";
         authors = [
           "David Tolnay <dtolnay@gmail.com>"
           "Alex Crichton <alex@alexcrichton.com>"
@@ -1392,8 +1425,8 @@ rec {
         crateName = "quanta";
         version = "0.12.6";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1iq6iz61rf76vmj7bvjhvsfcz6509qpbs6chr2yrf3bgfnfmmazk";
-        license = "MIT";
         authors = [
           "Toby Lawrence <toby@nuclearfurnace.com>"
         ];
@@ -1450,8 +1483,8 @@ rec {
         crateName = "quote";
         version = "1.0.47";
         edition = "2021";
+        readme = "README.md";
         sha256 = "00ch0yyzvv6s671ik0kcsbw8nigdaj2g3fr61kcahwx48aqlvgqz";
-        license = "MIT OR Apache-2.0";
         authors = [
           "David Tolnay <dtolnay@gmail.com>"
         ];
@@ -1472,10 +1505,10 @@ rec {
         crateName = "raw-cpuid";
         version = "11.6.0";
         edition = "2018";
+        readme = "README.md";
         crateBin = [];
         sha256 = "11j1lmrjqqnc43bxkrz0xai1g9piw3z9aap53qsj8cnpb7fd1329";
         libName = "raw_cpuid";
-        license = "MIT";
         authors = [
           "Gerd Zellweger <mail@gerdzellweger.com>"
         ];
@@ -1500,8 +1533,8 @@ rec {
         crateName = "rayon";
         version = "1.12.0";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0vcj63xgnk72c30vdrak7dhl53snnaqv9x2faf1d94hzg1kb2fgv";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "either";
@@ -1522,9 +1555,9 @@ rec {
         version = "1.13.0";
         edition = "2021";
         links = "rayon-core";
+        readme = "README.md";
         sha256 = "14dbr0sq83a6lf1rfjq5xdpk5r6zgzvmzs5j6110vlv2007qpq92";
         libName = "rayon_core";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "crossbeam-deque";
@@ -1543,8 +1576,8 @@ rec {
         crateName = "regex";
         version = "1.13.1";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1391a0a4100ik8cp7l577p3ip3haqq03rd9c5vdr7vcfdixj687h";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The Rust Project Developers"
           "Andrew Gallant <jamslam@gmail.com>"
@@ -1602,9 +1635,9 @@ rec {
         crateName = "regex-automata";
         version = "0.4.18";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1cml0rm0ssqfkibh9nh3gy4b6hbsbicj1rihpwf2a4v4nawm71dd";
         libName = "regex_automata";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The Rust Project Developers"
           "Andrew Gallant <jamslam@gmail.com>"
@@ -1664,9 +1697,9 @@ rec {
         crateName = "regex-syntax";
         version = "0.8.11";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1m25h5q2wp976fb9gc3dsc9l99svcvd5cri8lncb51c46ydgzxnn";
         libName = "regex_syntax";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The Rust Project Developers"
           "Andrew Gallant <jamslam@gmail.com>"
@@ -1682,8 +1715,8 @@ rec {
         crateName = "reqray";
         version = "0.5.0-alpha.0";
         edition = "2024";
+        readme = "README.md";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./.; };
-        license = "MIT OR Apache-2.0";
         authors = [
           "Peter Kolloch <info@eigenvalue.net>"
         ];
@@ -1736,10 +1769,10 @@ rec {
         crateName = "rustversion";
         version = "1.0.23";
         edition = "2018";
+        readme = "README.md";
         sha256 = "07z2a843fs80fawwflj9jwn49k9b0bd0dhhbvy0ar69vaxd72m6g";
         procMacro = true;
         build = "build/build.rs";
-        license = "MIT OR Apache-2.0";
         authors = [
           "David Tolnay <dtolnay@gmail.com>"
         ];
@@ -1749,9 +1782,9 @@ rec {
         crateName = "same-file";
         version = "1.0.6";
         edition = "2018";
+        readme = "README.md";
         sha256 = "00h5j1w87dmhnvbv9l8bic3y7xxsnjmssvifw2ayvgx9mb1ivz4k";
         libName = "same_file";
-        license = "Unlicense/MIT";
         authors = [
           "Andrew Gallant <jamslam@gmail.com>"
         ];
@@ -1768,8 +1801,8 @@ rec {
         crateName = "serde";
         version = "1.0.229";
         edition = "2021";
+        readme = "crates-io.md";
         sha256 = "1fp04fq4a79bpm61xz1zy0pbz4kpc7d771zii1k3inmszq55jj21";
-        license = "MIT OR Apache-2.0";
         authors = [
           "Erick Tryzelaar <erick.tryzelaar@gmail.com>"
           "David Tolnay <dtolnay@gmail.com>"
@@ -1802,8 +1835,8 @@ rec {
         crateName = "serde_core";
         version = "1.0.229";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0j1ajiha76h3nmd976il9li6975k121xa7jb39ws8n0yqp4s5p37";
-        license = "MIT OR Apache-2.0";
         authors = [
           "Erick Tryzelaar <erick.tryzelaar@gmail.com>"
           "David Tolnay <dtolnay@gmail.com>"
@@ -1830,9 +1863,9 @@ rec {
         crateName = "serde_derive";
         version = "1.0.229";
         edition = "2021";
+        readme = "crates-io.md";
         sha256 = "0j4k63i7h1bikxwz2c89ig0hrwbnl9mz1czn85xx99x5cc9dg9g7";
         procMacro = true;
-        license = "MIT OR Apache-2.0";
         authors = [
           "Erick Tryzelaar <erick.tryzelaar@gmail.com>"
           "David Tolnay <dtolnay@gmail.com>"
@@ -1865,8 +1898,8 @@ rec {
         crateName = "serde_json";
         version = "1.0.154";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1mjby21g8fxhrsfp73yz8wg6n2f4h23ah0nczds409l53f5wrsg7";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "itoa";
@@ -1913,9 +1946,9 @@ rec {
         crateName = "sharded-slab";
         version = "0.1.7";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1xipjr4nqsgw34k7a2cgj9zaasl2ds6jwn89886kww93d32a637l";
         libName = "sharded_slab";
-        license = "MIT";
         authors = [
           "Eliza Weisman <eliza@buoyant.io>"
         ];
@@ -1933,8 +1966,8 @@ rec {
         crateName = "shlex";
         version = "2.0.1";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1fjsll1cd7d2bcpdij9kd6w62rpbc7qqzvydvs021vsmr1cxvypq";
-        license = "MIT OR Apache-2.0";
         authors = [
           "comex <comexk@gmail.com>"
           "Fenhl <fenhl@fenhl.net>"
@@ -1952,8 +1985,8 @@ rec {
         crateName = "slab";
         version = "0.4.12";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1xcwik6s6zbd3lf51kkrcicdq2j4c1fw0yjdai2apy9467i0sy8c";
-        license = "MIT";
         authors = [
           "Carl Lerche <me@carllerche.com>"
         ];
@@ -1967,8 +2000,8 @@ rec {
         crateName = "smallvec";
         version = "1.16.3";
         edition = "2018";
+        readme = "README.md";
         sha256 = "06z0akmcq2zc9qg22dxda298p50gg3di5ggl3y2nllag8ypwhgav";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The Servo Project Developers"
         ];
@@ -1987,8 +2020,8 @@ rec {
         crateName = "syn";
         version = "2.0.119";
         edition = "2021";
+        readme = "README.md";
         sha256 = "15vjy620l91a3q4n4f4gzhnflmdr6pnm38v2m6cpk86i8av32a47";
-        license = "MIT OR Apache-2.0";
         authors = [
           "David Tolnay <dtolnay@gmail.com>"
         ];
@@ -2021,8 +2054,8 @@ rec {
         crateName = "syn";
         version = "3.0.9";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0fw28lhl90kls24q2h2sp39yjb0lsvz5cwh9fd3f3w3v9kp8v36p";
-        license = "MIT OR Apache-2.0";
         authors = [
           "David Tolnay <dtolnay@gmail.com>"
         ];
@@ -2055,8 +2088,8 @@ rec {
         crateName = "thread_local";
         version = "1.1.10";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0w20g2pfdcp8pz3gds0bzksv6mxk802szca8qlr3701jdm69rn8s";
-        license = "MIT OR Apache-2.0";
         authors = [
           "Amanieu d'Antras <amanieu@gmail.com>"
         ];
@@ -2073,8 +2106,8 @@ rec {
         crateName = "tinytemplate";
         version = "1.2.1";
         edition = "2015";
+        readme = "README.md";
         sha256 = "1g5n77cqkdh9hy75zdb01adxn45mkh9y40wdr7l68xpz35gnnkdy";
-        license = "Apache-2.0 OR MIT";
         authors = [
           "Brook Heisler <brookheisler@gmail.com>"
         ];
@@ -2094,8 +2127,8 @@ rec {
         crateName = "tokio";
         version = "1.54.1";
         edition = "2021";
+        readme = "README.md";
         sha256 = "18wn0c3yvy6ld8yis0fw6rqkc4rwnmv5mav4fan6zljqa8jx6bxm";
-        license = "MIT";
         authors = [
           "Tokio Contributors <team@tokio.rs>"
         ];
@@ -2137,10 +2170,10 @@ rec {
         crateName = "tokio-macros";
         version = "2.7.2";
         edition = "2021";
+        readme = "README.md";
         sha256 = "03kvy2r5gr4zccm4vdx8vvv3q69kbjc1b006rs11aibz74m3lxvq";
         procMacro = true;
         libName = "tokio_macros";
-        license = "MIT";
         authors = [
           "Tokio Contributors <team@tokio.rs>"
         ];
@@ -2165,8 +2198,8 @@ rec {
         crateName = "tracing";
         version = "0.1.44";
         edition = "2018";
+        readme = "README.md";
         sha256 = "006ilqkg1lmfdh3xhg3z762izfwmxcvz0w7m4qx2qajbz9i1drv3";
-        license = "MIT";
         authors = [
           "Eliza Weisman <eliza@buoyant.io>"
           "Tokio Contributors <team@tokio.rs>"
@@ -2202,10 +2235,10 @@ rec {
         crateName = "tracing-attributes";
         version = "0.1.31";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1np8d77shfvz0n7camx2bsf1qw0zg331lra0hxb4cdwnxjjwz43l";
         procMacro = true;
         libName = "tracing_attributes";
-        license = "MIT";
         authors = [
           "Tokio Contributors <team@tokio.rs>"
           "Eliza Weisman <eliza@buoyant.io>"
@@ -2234,9 +2267,9 @@ rec {
         crateName = "tracing-core";
         version = "0.1.36";
         edition = "2018";
+        readme = "README.md";
         sha256 = "16mpbz6p8vd6j7sf925k9k8wzvm9vdfsjbynbmaxxyq6v7wwm5yv";
         libName = "tracing_core";
-        license = "MIT";
         authors = [
           "Tokio Contributors <team@tokio.rs>"
         ];
@@ -2266,9 +2299,9 @@ rec {
         crateName = "tracing-log";
         version = "0.2.0";
         edition = "2018";
+        readme = "README.md";
         sha256 = "1hs77z026k730ij1a9dhahzrl0s073gfa2hm5p0fbl0b80gmz1gf";
         libName = "tracing_log";
-        license = "MIT";
         authors = [
           "Tokio Contributors <team@tokio.rs>"
         ];
@@ -2299,9 +2332,9 @@ rec {
         crateName = "tracing-subscriber";
         version = "0.3.23";
         edition = "2018";
+        readme = "README.md";
         sha256 = "06fkr0qhggvrs861d7f74pn3i3a10h5jsp4n70jj9ys5b675fzyb";
         libName = "tracing_subscriber";
-        license = "MIT";
         authors = [
           "Eliza Weisman <eliza@buoyant.io>"
           "David Barsky <me@davidbarsky.com>"
@@ -2407,9 +2440,9 @@ rec {
         crateName = "unicode-ident";
         version = "1.0.27";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0qv54hz0sxmspjyr162z3435pnyylzjjhx3j4k1s359pqgb59ix2";
         libName = "unicode_ident";
-        license = "(MIT OR Apache-2.0) AND Unicode-3.0";
         authors = [
           "David Tolnay <dtolnay@gmail.com>"
         ];
@@ -2419,8 +2452,8 @@ rec {
         crateName = "valuable";
         version = "0.1.1";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0r9srp55v7g27s5bg7a2m095fzckrcdca5maih6dy9bay6fflwxs";
-        license = "MIT";
         features = {
           "default" = [ "std" ];
           "derive" = [ "valuable-derive" ];
@@ -2433,8 +2466,8 @@ rec {
         crateName = "walkdir";
         version = "2.5.0";
         edition = "2018";
+        readme = "README.md";
         sha256 = "0jsy7a710qv8gld5957ybrnc07gavppp963gs32xk4ag8130jy99";
-        license = "Unlicense/MIT";
         authors = [
           "Andrew Gallant <jamslam@gmail.com>"
         ];
@@ -2455,8 +2488,8 @@ rec {
         crateName = "wasi";
         version = "0.11.1+wasi-snapshot-preview1";
         edition = "2018";
+        readme = "README.md";
         sha256 = "0jx49r7nbkbhyfrfyhz0bm4817yrnxgd3jiwwwfv0zl439jyrwyc";
-        license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT";
         authors = [
           "The Cranelift Project Developers"
         ];
@@ -2472,9 +2505,9 @@ rec {
         crateName = "wasm-bindgen";
         version = "0.2.129";
         edition = "2021";
+        readme = "README.md";
         sha256 = "02flhqld01jqb6vbfyx1gb8s78g1pnq2164daxad93y6mhrlzdcv";
         libName = "wasm_bindgen";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The wasm-bindgen Developers"
         ];
@@ -2518,10 +2551,10 @@ rec {
         crateName = "wasm-bindgen-macro";
         version = "0.2.129";
         edition = "2021";
+        readme = "README.md";
         sha256 = "0dc5xq09sy1v9ns1fhb0cnyqz5p1wcjjvkdmxskj9qhnbg1x0a9f";
         procMacro = true;
         libName = "wasm_bindgen_macro";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The wasm-bindgen Developers"
         ];
@@ -2545,7 +2578,6 @@ rec {
         edition = "2021";
         sha256 = "1dx6w90f14avmhri7ss9lyz03060g6475r4axy3bm7biqf5ill3g";
         libName = "wasm_bindgen_macro_support";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The wasm-bindgen Developers"
         ];
@@ -2583,7 +2615,6 @@ rec {
         links = "wasm_bindgen";
         sha256 = "1ilmp5d3sl8lrq9djhcs90gk66yvk8mgwk4sfrvpvkd75b2wkw13";
         libName = "wasm_bindgen_shared";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The wasm-bindgen Developers"
         ];
@@ -2599,9 +2630,9 @@ rec {
         crateName = "web-sys";
         version = "0.3.106";
         edition = "2021";
+        readme = "README.md";
         sha256 = "195bd1m14w3hsw5fg3sr938mh7y4cb260d0sq6a6brffxjfin9l8";
         libName = "web_sys";
-        license = "MIT OR Apache-2.0";
         authors = [
           "The wasm-bindgen Developers"
         ];
@@ -3101,8 +3132,8 @@ rec {
         crateName = "winapi";
         version = "0.3.9";
         edition = "2015";
+        readme = "README.md";
         sha256 = "06gl025x418lchw1wxj64ycr7gha83m44cjr5sarhynd9xkrm0sw";
-        license = "MIT/Apache-2.0";
         authors = [
           "Peter Atashian <retep998@gmail.com>"
         ];
@@ -3129,7 +3160,6 @@ rec {
         edition = "2015";
         sha256 = "1dmpa6mvcvzz16zg6d5vrfy4bxgg541wxrcip7cnshi06v38ffxc";
         libName = "winapi_i686_pc_windows_gnu";
-        license = "MIT/Apache-2.0";
         authors = [
           "Peter Atashian <retep998@gmail.com>"
         ];
@@ -3139,9 +3169,9 @@ rec {
         crateName = "winapi-util";
         version = "0.1.11";
         edition = "2021";
+        readme = "README.md";
         sha256 = "08hdl7mkll7pz8whg869h58c1r9y7in0w0pk8fm24qc77k0b39y2";
         libName = "winapi_util";
-        license = "Unlicense OR MIT";
         authors = [
           "Andrew Gallant <jamslam@gmail.com>"
         ];
@@ -3161,7 +3191,6 @@ rec {
         edition = "2015";
         sha256 = "0gqq64czqb64kskjryj8isp62m2sgvx25yyj3kpc2myh85w24bki";
         libName = "winapi_x86_64_pc_windows_gnu";
-        license = "MIT/Apache-2.0";
         authors = [
           "Peter Atashian <retep998@gmail.com>"
         ];
@@ -3171,18 +3200,18 @@ rec {
         crateName = "windows-link";
         version = "0.2.1";
         edition = "2021";
+        readme = "readme.md";
         sha256 = "1rag186yfr3xx7piv5rg8b6im2dwcf8zldiflvb22xbzwli5507h";
         libName = "windows_link";
-        license = "MIT OR Apache-2.0";
 
       };
       "windows-sys" = rec {
         crateName = "windows-sys";
         version = "0.61.2";
         edition = "2021";
+        readme = "readme.md";
         sha256 = "1z7k3y9b6b5h52kid57lvmvm05362zv1v8w0gc7xyv5xphlp44xf";
         libName = "windows_sys";
-        license = "MIT OR Apache-2.0";
         dependencies = [
           {
             name = "windows-link";
@@ -3443,8 +3472,8 @@ rec {
         crateName = "zerocopy";
         version = "0.8.63";
         edition = "2021";
+        readme = "README.md";
         sha256 = "1n1fm40mq4adw83hvn56j6rhnph0lldccx11jq01l6863f7izzp5";
-        license = "BSD-2-Clause OR Apache-2.0 OR MIT";
         dependencies = [
           {
             name = "zerocopy-derive";
@@ -3479,7 +3508,6 @@ rec {
         sha256 = "0zqc4g3yf378dkbsr68h1jjx3n0d4k4zvnxf83bv8gr9hfnd6fl6";
         procMacro = true;
         libName = "zerocopy_derive";
-        license = "BSD-2-Clause OR Apache-2.0 OR MIT";
         dependencies = [
           {
             name = "proc-macro2";
@@ -3508,8 +3536,8 @@ rec {
         crateName = "zmij";
         version = "1.0.23";
         edition = "2021";
+        readme = "README.md";
         sha256 = "06zwri21nnrl34rwinmvbciap8yk1mrl8qfg9pff7lgspc56sri9";
-        license = "MIT";
         authors = [
           "David Tolnay <dtolnay@gmail.com>"
         ];
@@ -3528,6 +3556,16 @@ rec {
     #
 # crate2nix/default.nix (excerpt start)
 #
+
+  /*
+    Whether features are resolved separately for crates built for the build
+    platform (build dependencies, proc-macros and everything they depend on),
+    as cargo's feature resolver "2" and later do. With resolver "1", every
+    crate has one feature set for all its uses.
+  */
+  splitHostFeatures =
+    assert (builtins.isString resolverVersion);
+    resolverVersion != "1";
 
   /*
     Target (platform) data for conditional dependencies.
@@ -3695,6 +3733,24 @@ rec {
               testRoot=target/debug
               mkdir -p $testRoot
 
+              # buildRustCrate writes the test executable of a binary target and
+              # that of an integration test with the same name to the same file,
+              # so one of them would silently not run. Fail with an explanation.
+              for i in ${crate}/bin/*; do
+                [ -e "$i" ] || continue
+                bin=$(basename "$i")
+                for t in "tests/$bin.rs" "tests/$bin/main.rs"; do
+                  if [ -e "$t" ]; then
+                    echo "crate2nix: cannot run the tests of ${crate.crateName}:" >&2
+                    echo "  the binary '$bin' and the integration test '$t' have the same name." >&2
+                    echo "  buildRustCrate writes the test executables of both to the same file," >&2
+                    echo "  so one of them would silently not run." >&2
+                    echo "  Rename the integration test, e.g. to 'tests/''${bin}_test.rs'." >&2
+                    exit 1
+                  fi
+                done
+              done
+
               # executables of the crate
               # we copy to prevent std::env::current_exe() to resolve to a store location
               for i in ${crate}/bin/*; do
@@ -3730,6 +3786,18 @@ rec {
           ''
         );
 
+  # `buildRustCrateForPkgs`, with `crateOverrides` in place of the default
+  # crate overrides when they differ from nixpkgs' `defaultCrateOverrides`.
+  buildRustCrateForPkgsWithOverrides =
+    crateOverrides:
+    if { o = crateOverrides; } == { o = pkgs.defaultCrateOverrides; } then
+      buildRustCrateForPkgs
+    else
+      pkgs:
+      (buildRustCrateForPkgs pkgs).override {
+        defaultCrateOverrides = crateOverrides;
+      };
+
   # A restricted overridable version of builtRustCratesWithFeatures.
   buildRustCrateWithFeatures =
     { packageId
@@ -3757,29 +3825,26 @@ rec {
         ,
         }:
         let
-          buildRustCrateForPkgsFuncOverriden =
+          # Leave out buildRustCrateForPkgsFunc when it is the default, so
+          # that builtRustCratesWithFeatures can share the crates of
+          # workspace members.
+          buildRustCrateForPkgsFuncArgs =
             if buildRustCrateForPkgsFunc != null then
-              buildRustCrateForPkgsFunc
+              { inherit buildRustCrateForPkgsFunc; }
+            # Wrapped, so that `==` compares the sets by identity first
+            # instead of forcing every override.
+            else if { o = crateOverrides; } == { o = defaultCrateOverrides; } then
+              { }
             else
-              (
-                if crateOverrides == pkgs.defaultCrateOverrides then
-                  buildRustCrateForPkgs
-                else
-                  pkgs:
-                  (buildRustCrateForPkgs pkgs).override {
-                    defaultCrateOverrides = crateOverrides;
-                  }
-              );
-          builtRustCrates = builtRustCratesWithFeatures {
+              { buildRustCrateForPkgsFunc = buildRustCrateForPkgsWithOverrides crateOverrides; };
+          builtRustCrates = builtRustCratesWithFeatures (buildRustCrateForPkgsFuncArgs // {
             inherit packageId features;
-            buildRustCrateForPkgsFunc = buildRustCrateForPkgsFuncOverriden;
             runTests = false;
-          };
-          builtTestRustCrates = builtRustCratesWithFeatures {
+          });
+          builtTestRustCrates = builtRustCratesWithFeatures (buildRustCrateForPkgsFuncArgs // {
             inherit packageId features;
-            buildRustCrateForPkgsFunc = buildRustCrateForPkgsFuncOverriden;
             runTests = true;
-          };
+          });
           drv = builtRustCrates.crates.${packageId};
           testDrv = builtTestRustCrates.crates.${packageId};
           derivation =
@@ -3813,14 +3878,71 @@ rec {
       };
 
   /*
+    The resolved features of the crates in the closure of the root crate
+    `packageId`, as `builtRustCratesWithFeatures` builds them: resolved for
+    this root alone with featureUnification = "package", together with all
+    workspace members with "workspace".
+
+    `args` are the arguments of `builtRustCratesWithFeatures`; whether
+    `crateConfigs` and `makeTarget` are given matters, as only the defaults
+    can use the shared `workspaceMergedFeatures`.
+  */
+  rootMergedFeatures =
+    { packageId
+    , features
+    , crateConfigs ? crates
+    , runTests
+    , makeTarget ? makeDefaultTarget
+    , ...
+    }@args:
+      assert (lib.assertOneOf "featureUnification" featureUnification [ "package" "workspace" ]);
+      let
+        target = makeTarget stdenv.hostPlatform // {
+          test = runTests;
+        };
+        hostTarget = makeTarget stdenv.buildPlatform;
+      in
+      if featureUnification == "package" then
+        mergePackageFeaturesByKind (args // { rootPackageId = packageId; inherit target hostTarget; })
+      else if usesWorkspaceMergedFeatures args then
+        if runTests then workspaceMergedFeatures.test else workspaceMergedFeatures.build
+      else
+        mergeWorkspaceFeaturesByKind {
+          inherit
+            crateConfigs
+            packageId
+            features
+            target
+            hostTarget
+            runTests
+            ;
+        };
+
+  /*
+    Whether a build with the arguments `args` of `builtRustCratesWithFeatures`
+    uses `workspaceMergedFeatures` with featureUnification = "workspace": every
+    workspace member built with rootFeatures and the default `crateConfigs`
+    and `makeTarget` does.
+  */
+  usesWorkspaceMergedFeatures =
+    { packageId, features, ... }@args:
+    features == rootFeatures
+    && builtins.elem packageId workspaceMemberIds
+    && !(args ? crateConfigs)
+    && !(args ? makeTarget);
+
+  /*
     Returns an attr set with packageId mapped to the result of buildRustCrateForPkgsFunc
     for the corresponding crate.
+
+    `buildRustCrateForPkgsFunc` defaults to `buildRustCrateForPkgs` with the
+    `defaultCrateOverrides` of this file.
   */
   builtRustCratesWithFeatures =
     { packageId
     , features
     , crateConfigs ? crates
-    , buildRustCrateForPkgsFunc
+    , buildRustCrateForPkgsFunc ? buildRustCrateForPkgsWithOverrides defaultCrateOverrides
     , runTests
     , makeTarget ? makeDefaultTarget
     ,
@@ -3832,147 +3954,498 @@ rec {
       assert (builtins.isBool runTests);
       assert (lib.assertOneOf "featureUnification" featureUnification [ "package" "workspace" ]);
       let
-        rootPackageId = packageId;
-        target = makeTarget stdenv.hostPlatform // {
-          test = runTests;
-        };
-        # Every workspace member's build with rootFeatures and the defaults
-        # resolves the same features: share them.
-        usesWorkspaceMergedFeatures =
-          features == rootFeatures
-          && builtins.elem packageId workspaceMemberIds
-          && !(args ? crateConfigs)
-          && !(args ? makeTarget);
-        mergedFeatures =
-          if featureUnification == "package" then
-            mergePackageFeatures (args // { inherit rootPackageId target; })
-          else if usesWorkspaceMergedFeatures then
-            if runTests then workspaceMergedFeatures.test else workspaceMergedFeatures.build
-          else
-            mergeWorkspaceFeatures {
-              inherit
-                crateConfigs
-                packageId
-                features
-                target
-                runTests
-                ;
-            };
-        # Memoize built packages so that reappearing packages are only built once.
-        builtByPackageIdByPkgs = mkBuiltByPackageIdByPkgs pkgs;
-        mkBuiltByPackageIdByPkgs =
-          pkgs:
-          let
-            self = {
-              crates = lib.mapAttrs
-                (
-                  packageId: value: buildByPackageIdForPkgsImpl self pkgs packageId
-                )
-                crateConfigs;
-              target = makeTarget pkgs.stdenv.hostPlatform;
-              # Build-time dependency graph (for proc-macros and build
-              # dependencies). When not cross-compiling it equals the host
-              # graph, so reuse `self`; otherwise build it for
-              # `pkgs.buildPackages`.
-              build =
-                if pkgs.stdenv.buildPlatform.config == pkgs.stdenv.hostPlatform.config then
-                  self
-                else
-                  mkBuiltByPackageIdByPkgs pkgs.buildPackages;
-            };
-          in
-          self;
-        buildByPackageIdForPkgsImpl =
-          self: pkgs: packageId:
-          let
-            features = mergedFeatures."${packageId}" or [ ];
-            crateConfig' = crateConfigs."${packageId}";
-            crateConfig = builtins.removeAttrs crateConfig' [
-              "resolvedDefaultFeatures"
-              "devDependencies"
-            ];
-            devDependencies = lib.optionals (runTests && packageId == rootPackageId) (
-              crateConfig'.devDependencies or [ ]
-            );
-            # Enabled (platform- and feature-filtered) dependency lists, reused
-            # for both derivation wiring and the crate renames below.
-            enabledDependencies = filterEnabledDependencies {
-              inherit features;
-              inherit (self) target;
-              dependencies = (crateConfig.dependencies or [ ]) ++ devDependencies;
-            };
-            enabledBuildDependencies = filterEnabledDependencies {
-              inherit features;
-              inherit (self.build) target;
-              dependencies = crateConfig.buildDependencies or [ ];
-            };
-            dependencies = map
-              (
-                dependency:
-                # proc_macro crates must be compiled for the build architecture
-                if crateConfigs.${dependency.packageId}.procMacro or false then
-                  self.build.crates.${dependency.packageId}
-                else
-                  self.crates.${dependency.packageId}
-              )
-              enabledDependencies;
-            buildDependencies = map
-              (dependency: self.build.crates.${dependency.packageId})
-              enabledBuildDependencies;
-            # Order (build dependencies, then normal dependencies) feeds the
-            # crateRenames grouping below.
-            dependenciesWithRenames =
-              lib.filter (d: d ? "rename") (enabledBuildDependencies ++ enabledDependencies);
-            # Crate renames have the form:
-            #
-            # {
-            #    crate_name = [
-            #       { version = "1.2.3"; rename = "crate_name01"; }
-            #    ];
-            #    # ...
-            # }
-            crateRenames =
-              let
-                grouped = lib.groupBy (dependency: dependency.name) dependenciesWithRenames;
-                versionAndRename =
-                  dep:
-                  let
-                    package = crateConfigs."${dep.packageId}";
-                  in
-                  {
-                    inherit (dep) rename;
-                    inherit (package) version;
-                  };
-              in
-              lib.mapAttrs (name: builtins.map versionAndRename) grouped;
-          in
-          buildRustCrateForPkgsFunc pkgs (
-            crateConfig
-            // {
-              src =
-                crateConfig.src or (fetchurl rec {
-                  name = "${crateConfig.crateName}-${crateConfig.version}.tar.gz";
-                  # https://www.pietroalbini.org/blog/downloading-crates-io/
-                  # Not rate-limited, CDN URL.
-                  url = "https://static.crates.io/crates/${crateConfig.crateName}/${crateConfig.crateName}-${crateConfig.version}.crate";
-                  sha256 =
-                    assert (lib.assertMsg (crateConfig ? sha256) "Missing sha256 for ${name}");
-                    crateConfig.sha256;
-                });
-              extraRustcOpts =
-                lib.lists.optional (targetFeatures != [ ])
-                  "-C target-feature=${lib.concatMapStringsSep "," (x: "+${x}") targetFeatures}";
-              inherit
-                features
-                dependencies
-                buildDependencies
-                crateRenames
-                release
-                ;
-            }
-          );
+        # With featureUnification = "workspace", all workspace members built
+        # with the defaults resolve the same features, so their crates have
+        # the same derivations: share them (see `workspaceBuiltRustCrates`).
+        usesWorkspaceBuiltRustCrates =
+          featureUnification == "workspace"
+          && usesWorkspaceMergedFeatures args
+          && !(args ? buildRustCrateForPkgsFunc);
+        shared = if runTests then workspaceBuiltRustCrates.test else workspaceBuiltRustCrates.build;
       in
-      builtByPackageIdByPkgs;
+      if usesWorkspaceBuiltRustCrates && !runTests then
+        shared
+      else if usesWorkspaceBuiltRustCrates then
+      # Only the tested member gets its dev-dependencies.
+        shared // {
+          crates = shared.crates // {
+            ${packageId} = buildCrateInGraph {
+              graph = shared;
+              inherit packageId buildRustCrateForPkgsFunc pkgs;
+              withDevDependencies = true;
+            };
+          };
+        }
+      else
+        builtRustCratesGraph {
+          inherit crateConfigs buildRustCrateForPkgsFunc makeTarget;
+          mergedFeatures = rootMergedFeatures args;
+          withDevDependencies = crateId: runTests && crateId == packageId;
+        };
+
+  /*
+    The crate derivations of the workspace members built with
+    featureUnification = "workspace" and the defaults, for normal and for test
+    builds, memoized together for all members: evaluating several members
+    instantiates the crates they share only once. Evaluating one member
+    instantiates only the crates it depends on.
+
+    In the `test` graph no crate has its dev-dependencies;
+    `builtRustCratesWithFeatures` adds the tested member with them. A crate
+    that depends back on the tested member, such as a dev-dependency, gets the
+    member without its dev-dependencies, as with cargo. Without sharing
+    ("package", or other features or overrides), such a cycle still recurses
+    infinitely.
+  */
+  workspaceBuiltRustCrates =
+    let
+      graphFor =
+        mergedFeatures:
+        builtRustCratesGraph {
+          inherit mergedFeatures;
+          crateConfigs = crates;
+          buildRustCrateForPkgsFunc = buildRustCrateForPkgsWithOverrides defaultCrateOverrides;
+          makeTarget = makeDefaultTarget;
+          withDevDependencies = _: false;
+        };
+    in
+    {
+      build = graphFor workspaceMergedFeatures.build;
+      test = graphFor workspaceMergedFeatures.test;
+    };
+
+  /*
+    The memoized derivations of all `crateConfigs` with the resolved features
+    `mergedFeatures` (`{ target; host; }`, see `mergePackageFeaturesByKind`),
+    built for `pkgs`: `{ crates; target; features; build; }`, where `build` is
+    the same for the crates built for the build platform (proc-macros, build
+    dependencies and their dependencies), with the `host` features.
+    `withDevDependencies packageId` tells whether that crate gets its
+    dev-dependencies (only in the graph for the target).
+  */
+  builtRustCratesGraph =
+    { crateConfigs
+    , buildRustCrateForPkgsFunc
+    , makeTarget
+    , mergedFeatures
+    , withDevDependencies
+    }:
+    let
+      mkBuiltByPackageIdByPkgs =
+        pkgs: forHost:
+        let
+          self = {
+            crates = lib.mapAttrs
+              (
+                packageId: _value:
+                  buildCrateInGraph {
+                    graph = self;
+                    inherit crateConfigs buildRustCrateForPkgsFunc pkgs packageId;
+                    withDevDependencies = !forHost && withDevDependencies packageId;
+                  }
+              )
+              crateConfigs;
+            target = makeTarget pkgs.stdenv.hostPlatform;
+            features = if forHost then mergedFeatures.host else mergedFeatures.target;
+            build = buildTimeGraph {
+              inherit pkgs forHost self;
+              mkGraph = _toBuildPackages: mkBuiltByPackageIdByPkgs;
+            };
+          };
+        in
+        self;
+    in
+    mkBuiltByPackageIdByPkgs pkgs false;
+
+  /*
+    The build-time crate graph (for proc-macros and build dependencies) of
+    the crate graph `self` for `pkgs`; `forHost` tells whether `self` is
+    already such a graph. When not cross-compiling, it builds for the same
+    `pkgs`: it is `self` unless the build-time crates get features of their
+    own (`splitHostFeatures`) and `self` is the graph for the target.
+    Otherwise it is built for `pkgs.buildPackages`.
+    `mkGraph toBuildPackages pkgs forHost` builds a graph, where
+    `toBuildPackages` tells whether `pkgs` is the `buildPackages` of the
+    `pkgs` of `self`.
+  */
+  buildTimeGraph =
+    { pkgs, forHost, self, mkGraph }:
+    let
+      isNative = pkgs.stdenv.buildPlatform.config == pkgs.stdenv.hostPlatform.config;
+    in
+    if isNative && (forHost || !splitHostFeatures) then
+      self
+    else if isNative then
+      mkGraph false pkgs true
+    else
+      mkGraph true pkgs.buildPackages true;
+
+  # The derivation of `packageId` in `graph` (see `builtRustCratesGraph`).
+  buildCrateInGraph =
+    { graph
+    , crateConfigs ? crates
+    , buildRustCrateForPkgsFunc
+    , pkgs
+    , packageId
+    , withDevDependencies
+    }:
+    let
+      features = graph.features."${packageId}" or [ ];
+    in
+    buildCrateDerivation {
+      inherit
+        crateConfigs
+        buildRustCrateForPkgsFunc
+        pkgs
+        packageId
+        features
+        ;
+      enabled = enabledCrateDependencies {
+        inherit crateConfigs packageId features graph withDevDependencies;
+      };
+      dependencyDerivation =
+        forBuild: dependency:
+        (if forBuild then graph.build else graph).crates.${dependency.packageId};
+    };
+
+  /*
+    Like `builtRustCratesWithFeatures`, but for several root crates at once:
+    returns an attr set mapping each of `packageIds` to the derivation of that
+    root crate.
+
+    `builtRustCratesWithFeatures` memoizes per root, so building N roots that
+    share most of their dependency graph instantiates each shared crate N
+    times. Here every root still gets its features resolved exactly as
+    `builtRustCratesWithFeatures` resolves them (see `rootMergedFeatures`);
+    what is shared between the roots is the instantiation of the crate
+    derivations.
+
+    Within one call, a crate's derivation is determined by
+      * its packageId (crate config and source),
+      * the package set it is built for (host graph, or the build graph of
+        proc-macros and build dependencies when cross-compiling),
+      * its resolved features and whether dev-dependencies are wired in,
+      * the derivations of its enabled dependencies.
+    (`buildRustCrateForPkgsFunc`, `crateConfigs`, `release` and
+    `targetFeatures` are the same for every root.) Each crate of each root is
+    keyed by a hash of exactly these inputs, using the keys of its
+    dependencies for the last one. `builtins.genericClosure` collects the
+    union of all roots' closures, deduplicating on the key, and each distinct
+    key is instantiated once. A crate whose features differ between two roots
+    gets two keys and two derivations, as it does with per-root memoization,
+    so every root derivation is identical to the one
+    `builtRustCratesWithFeatures` returns for that root.
+
+    Trade-off: forcing any one root evaluates the closures of all roots. Use
+    this when all of them are needed anyway. The generated Cargo.nix uses it
+    for `allWorkspaceMembers` and `allWorkspaceMembers.members`.
+  */
+  builtRustCratesForRoots =
+    { packageIds
+    , features
+    , crateConfigs ? crates
+    , buildRustCrateForPkgsFunc
+    , runTests
+    , makeTarget ? makeDefaultTarget
+    ,
+    }@args:
+      assert (builtins.isAttrs crateConfigs);
+      assert (builtins.isList packageIds);
+      assert (builtins.isList features);
+      assert (builtins.isAttrs (makeTarget stdenv.hostPlatform));
+      assert (builtins.isBool runTests);
+      assert (lib.assertOneOf "featureUnification" featureUnification [ "package" "workspace" ]);
+      let
+        # The per-root counterpart of `builtByPackageIdByPkgs` in
+        # `builtRustCratesWithFeatures`, with crate keys in place of crate
+        # derivations. `depth` counts `buildPackages` steps from `pkgs`; as
+        # every root starts from the same `pkgs`, it identifies the package
+        # set across roots.
+        keyedGraphForRoot =
+          rootPackageId:
+          let
+            # Resolved exactly as `builtRustCratesWithFeatures` resolves
+            # them for this root, honouring `featureUnification`.
+            mergedFeatures = rootMergedFeatures (
+              builtins.removeAttrs args [ "packageIds" ] // { packageId = rootPackageId; }
+            );
+            mkKeyedGraph =
+              depth: pkgs: forHost:
+              let
+                self = {
+                  inherit pkgs rootPackageId;
+                  target = makeTarget pkgs.stdenv.hostPlatform;
+                  build = buildTimeGraph {
+                    inherit pkgs forHost self;
+                    mkGraph = toBuildPackages: mkKeyedGraph (if toBuildPackages then depth + 1 else depth);
+                  };
+                  features =
+                    packageId: (if forHost then mergedFeatures.host else mergedFeatures.target).${packageId} or [ ];
+                  withDevDependencies = packageId: !forHost && runTests && packageId == rootPackageId;
+                  enabled = lib.mapAttrs
+                    (
+                      packageId: _:
+                        enabledCrateDependencies {
+                          inherit crateConfigs packageId;
+                          graph = self;
+                          features = self.features packageId;
+                          withDevDependencies = self.withDevDependencies packageId;
+                        }
+                    )
+                    crateConfigs;
+                  # The enabled dependencies of a crate as `{ graph; packageId; }`,
+                  # routed to graphs as in `buildCrateDerivation`.
+                  edges =
+                    packageId:
+                    let
+                      enabled = self.enabled.${packageId};
+                    in
+                    {
+                      dependencies = map
+                        (dependency: {
+                          graph = if isProcMacroDependency crateConfigs dependency then self.build else self;
+                          inherit (dependency) packageId;
+                        })
+                        enabled.dependencies;
+                      buildDependencies = map
+                        (dependency: {
+                          graph = self.build;
+                          inherit (dependency) packageId;
+                        })
+                        enabled.buildDependencies;
+                    };
+                  keys = lib.mapAttrs
+                    (
+                      packageId: _:
+                        let
+                          edges = self.edges packageId;
+                          keysOf = map ({ graph, packageId }: graph.keys.${packageId});
+                        in
+                        builtins.hashString "sha256" (
+                          builtins.toJSON [
+                            depth
+                            packageId
+                            (self.features packageId)
+                            (self.withDevDependencies packageId)
+                            (keysOf edges.dependencies)
+                            (keysOf edges.buildDependencies)
+                          ]
+                        )
+                    )
+                    crateConfigs;
+                };
+              in
+              self;
+          in
+          mkKeyedGraph 0 pkgs false;
+
+        graphs = map keyedGraphForRoot packageIds;
+
+        closureItem =
+          graph: packageId: {
+            key = graph.keys.${packageId};
+            inherit graph packageId;
+          };
+        # One item per distinct key, reached from any root. `graph` is the
+        # graph of the first root that reached it; every root reaching the key
+        # instantiates the same derivation.
+        closure = builtins.genericClosure {
+          startSet = map (graph: closureItem graph graph.rootPackageId) graphs;
+          operator =
+            { graph, packageId, ... }:
+            let
+              edges = graph.edges packageId;
+            in
+            map ({ graph, packageId }: closureItem graph packageId) (
+              edges.dependencies ++ edges.buildDependencies
+            );
+        };
+
+        derivationsByKey = builtins.listToAttrs (
+          map
+            (
+              { key, graph, packageId }:
+              {
+                name = key;
+                value = buildCrateDerivation {
+                  inherit crateConfigs buildRustCrateForPkgsFunc packageId;
+                  inherit (graph) pkgs;
+                  features = graph.features packageId;
+                  enabled = graph.enabled.${packageId};
+                  dependencyDerivation =
+                    forBuild: dependency:
+                    derivationsByKey.${(if forBuild then graph.build else graph).keys.${dependency.packageId}};
+                };
+              }
+            )
+            closure
+        );
+      in
+      builtins.listToAttrs (
+        map
+          (graph: {
+            name = graph.rootPackageId;
+            value = derivationsByKey.${graph.keys.${graph.rootPackageId}};
+          })
+          graphs
+      );
+
+  /*
+    The dependencies of the crate `packageId` that are enabled for `features`,
+    as `{ dependencies; buildDependencies; }` lists of dependency configs.
+
+    Normal dependencies are filtered for `graph.target` and build
+    dependencies for `graph.build.target`, where `graph` is the crate graph
+    the crate is built in. With `withDevDependencies`, the crate's
+    dev-dependencies are appended to its normal dependencies (crate2nix does
+    this for the root crate when building tests).
+  */
+  enabledCrateDependencies =
+    { crateConfigs
+    , packageId
+    , features
+    , graph
+    , withDevDependencies
+    ,
+    }:
+    let
+      crateConfig = crateConfigs.${packageId};
+    in
+    {
+      dependencies = filterEnabledDependencies {
+        inherit features;
+        inherit (graph) target;
+        featureMap = crateConfig.features or { };
+        dependencies =
+          (crateConfig.dependencies or [ ])
+          ++ lib.optionals withDevDependencies (crateConfig.devDependencies or [ ]);
+      };
+      buildDependencies = filterEnabledDependencies {
+        inherit features;
+        inherit (graph.build) target;
+        featureMap = crateConfig.features or { };
+        dependencies = crateConfig.buildDependencies or [ ];
+      };
+    };
+
+  # Whether `dependency` is a proc_macro crate, which must be compiled for the
+  # build architecture, i.e. taken from the build-time crate graph.
+  isProcMacroDependency =
+    crateConfigs: dependency: crateConfigs.${dependency.packageId}.procMacro or false;
+
+  /*
+    Calls `buildRustCrateForPkgsFunc pkgs` for the crate `packageId`.
+
+    This is the one place that turns a crate config into a `buildRustCrate`
+    call. `builtRustCratesWithFeatures` and `builtRustCratesForRoots` both
+    use it and differ only in how they look up the derivations of
+    dependencies: `dependencyDerivation forBuild dependency` returns the
+    derivation of the dependency config `dependency` in the build-time crate
+    graph (`forBuild = true`, for build dependencies and proc-macros) or in
+    the host graph.
+
+    `enabled` is `enabledCrateDependencies` for this crate and `features`.
+  */
+  buildCrateDerivation =
+    { crateConfigs
+    , buildRustCrateForPkgsFunc
+    , pkgs
+    , packageId
+    , features
+    , enabled
+    , dependencyDerivation
+    ,
+    }:
+    let
+      crateConfig' = crateConfigs."${packageId}";
+      crateConfig = builtins.removeAttrs crateConfig' [
+        "resolvedDefaultFeatures"
+        "devDependencies"
+      ];
+      dependencies = map
+        (
+          dependency:
+          if isProcMacroDependency crateConfigs dependency then
+            dependencyDerivation true dependency
+          else
+            dependencyDerivation false dependency
+        )
+        enabled.dependencies;
+      buildDependencies = map (dependency: dependencyDerivation true dependency) enabled.buildDependencies;
+      # Order (build dependencies, then normal dependencies) feeds the
+      # crateRenames grouping below.
+      dependenciesWithRenames =
+        lib.filter (d: d ? "rename") (enabled.buildDependencies ++ enabled.dependencies);
+      # Crate renames have the form:
+      #
+      # {
+      #    crate_name = [
+      #       { version = "1.2.3"; rename = "crate_name01"; }
+      #    ];
+      #    # ...
+      # }
+      crateRenames =
+        let
+          grouped = lib.groupBy (dependency: dependency.name) dependenciesWithRenames;
+          versionAndRename =
+            dep:
+            let
+              package = crateConfigs."${dep.packageId}";
+            in
+            {
+              inherit (dep) rename;
+              inherit (package) version;
+            };
+        in
+        lib.mapAttrs (name: builtins.map versionAndRename) grouped;
+      # On Darwin, rustc gives dynamic libraries a relative install
+      # name (target/lib/lib<name>-<hash>.dylib) and buildRustCrate does
+      # not fix it, so binaries linked against them fail to load them.
+      # fixDarwinDylibNames rewrites the install name to the store path.
+      # It is passed as buildRustCrate's nativeBuildInputs argument, not
+      # as a crate attribute, so that crate overrides which set
+      # nativeBuildInputs cannot drop it.
+      # https://github.com/nix-community/crate2nix/issues/116
+      buildsDynamicLibrary = lib.any
+        (crateType: crateType == "cdylib" || crateType == "dylib")
+        (crateConfig.type or [ ]);
+      fixDarwinDylibNames =
+        drv:
+        if pkgs.stdenv.hostPlatform.isDarwin && buildsDynamicLibrary && drv ? override then
+          drv.override
+            (args: {
+              nativeBuildInputs = (args.nativeBuildInputs or [ ]) ++ [
+                pkgs.buildPackages.fixDarwinDylibNames
+              ];
+            })
+        else
+          drv;
+    in
+    fixDarwinDylibNames (buildRustCrateForPkgsFunc pkgs (
+      crateConfig
+      // {
+        src =
+          crateConfig.src or (fetchurl rec {
+            name = "${crateConfig.crateName}-${crateConfig.version}.tar.gz";
+            # https://www.pietroalbini.org/blog/downloading-crates-io/
+            # Not rate-limited, CDN URL.
+            url = "https://static.crates.io/crates/${crateConfig.crateName}/${crateConfig.crateName}-${crateConfig.version}.crate";
+            sha256 =
+              assert (lib.assertMsg (crateConfig ? sha256) "Missing sha256 for ${name}");
+              crateConfig.sha256;
+          });
+        extraRustcOpts =
+          lib.lists.optional (targetFeatures != [ ])
+            "-C target-feature=${lib.concatMapStringsSep "," (x: "+${x}") targetFeatures}";
+        inherit
+          features
+          dependencies
+          buildDependencies
+          crateRenames
+          release
+          ;
+      }
+    ));
 
   # Returns the actual derivations for the given dependencies.
   dependencyDerivations =
@@ -4012,6 +4485,7 @@ rec {
   debugCrate =
     { packageId
     , target ? makeDefaultTarget stdenv.hostPlatform
+    , hostTarget ? makeDefaultTarget stdenv.buildPlatform
     ,
     }:
       assert (builtins.isString packageId);
@@ -4031,14 +4505,20 @@ rec {
             };
             inherit packageId;
           });
+          # `{ target; host; }` with resolver "2" or later, otherwise the
+          # features of each crate as before.
           mergedPackageFeatures =
-            if featureUnification == "workspace" then
-              mergeWorkspaceFeatures { inherit packageId target; }
-            else
-              mergePackageFeatures {
-                features = rootFeatures;
-                inherit packageId target;
-              };
+            let
+              byKind =
+                if featureUnification == "workspace" then
+                  mergeWorkspaceFeaturesByKind { inherit packageId target hostTarget; }
+                else
+                  mergePackageFeaturesByKind {
+                    features = rootFeatures;
+                    inherit packageId target hostTarget;
+                  };
+            in
+            if splitHostFeatures then byKind else byKind.target;
           diffedDefaultPackageFeatures = diffDefaultPackageFeatures {
             inherit packageId target;
           };
@@ -4098,7 +4578,35 @@ rec {
     corresponding feature sets are merged. Features in rust are additive.
   */
   mergePackageFeatures =
-    args: builtins.mapAttrs (_packageId: builtins.attrNames) (mergePackageFeaturesImpl args);
+    args: (mergePackageFeaturesByKind (args // { splitHost = false; })).target;
+
+  /*
+    Like `mergePackageFeatures`, but returns `{ target; host; }`: with
+    `splitHost` (`splitHostFeatures` by default), the crates built for the
+    build platform (build dependencies, proc-macros and everything they
+    depend on) get their features resolved into `host`, separately from
+    `target`, as cargo's feature resolver "2" does. Without, `host` is
+    `target`.
+
+    `hostTarget` is the platform the `host` crates are built for (by default
+    `target`).
+  */
+  mergePackageFeaturesByKind =
+    { splitHost ? splitHostFeatures, ... }@args:
+    featuresByKind splitHost (mergePackageFeaturesImpl (args // { inherit splitHost; }));
+
+  # The `{ target; host; }` feature lists of the feature sets that
+  # `mergePackageFeaturesImpl` resolved.
+  featuresByKind =
+    splitHost: featureSets:
+    let
+      toLists = builtins.mapAttrs (_packageId: builtins.attrNames);
+      target = toLists featureSets.target;
+    in
+    {
+      inherit target;
+      host = if splitHost then toLists featureSets.host else target;
+    };
 
   /*
     Returns an attrset mapping packageId to the list of enabled features, like
@@ -4111,10 +4619,17 @@ rec {
     workspace root does.
   */
   mergeWorkspaceFeatures =
+    args: (mergeWorkspaceFeaturesByKind (args // { splitHost = false; })).target;
+
+  # Like `mergeWorkspaceFeatures`, but returns `{ target; host; }`, see
+  # `mergePackageFeaturesByKind`.
+  mergeWorkspaceFeaturesByKind =
     { crateConfigs ? crates
     , packageId ? null
     , features ? rootFeatures
     , target
+    , hostTarget ? target
+    , splitHost ? splitHostFeatures
     , runTests ? false
     , memberIds ? workspaceMemberIds
     ,
@@ -4130,26 +4645,31 @@ rec {
               featuresByPackageId
               rootPackageId
               target
+              hostTarget
+              splitHost
               runTests
               ;
             packageId = rootPackageId;
             features = if rootPackageId == packageId then features else rootFeatures;
           };
       in
-      builtins.mapAttrs (_packageId: builtins.attrNames) (lib.foldl' mergeRoot { } rootPackageIds);
+      featuresByKind splitHost (
+        lib.foldl' mergeRoot { target = { }; host = { }; } rootPackageIds
+      );
 
-  # mergeWorkspaceFeatures for the workspace members with rootFeatures on the
-  # host platform, for normal builds and for test builds. Shared by the builds
-  # of all workspace members with featureUnification = "workspace".
+  # mergeWorkspaceFeaturesByKind for the workspace members with rootFeatures
+  # on the host platform, for normal builds and for test builds. Shared by the
+  # builds of all workspace members with featureUnification = "workspace".
   workspaceMergedFeatures =
     let
       mergeFor =
         runTests:
-        mergeWorkspaceFeatures {
+        mergeWorkspaceFeaturesByKind {
           inherit runTests;
           target = makeDefaultTarget stdenv.hostPlatform // {
             test = runTests;
           };
+          hostTarget = makeDefaultTarget stdenv.buildPlatform;
         };
     in
     {
@@ -4159,11 +4679,15 @@ rec {
 
   /*
     Core of the feature-resolution fixpoint. The cache (`featuresByPackageId`)
-    maps each packageId to a feature *set* (an attrset `feature -> 1`) rather
-    than a sorted list, so the fold merges with `//` and detects convergence
-    with attrset equality instead of re-concatenating and re-sorting the
-    accumulated feature list on every step. `mergePackageFeatures` projects the
-    result back to canonical sorted lists.
+    maps each kind (`target`, `host`) and packageId to a feature *set* (an
+    attrset `feature -> 1`) rather than a sorted list, so the fold merges with
+    `//` and detects convergence with attrset equality instead of
+    re-concatenating and re-sorting the accumulated feature list on every step.
+    `featuresByKind` projects the result back to canonical sorted lists.
+
+    With `splitHost`, build dependencies, proc-macros and everything they
+    depend on are resolved into `host` (with `forHost`), for the platform
+    `hostTarget`; otherwise everything goes into `target`.
   */
   mergePackageFeaturesImpl =
     { crateConfigs ? crates
@@ -4171,8 +4695,12 @@ rec {
     , rootPackageId ? packageId
     , features ? rootFeatures
     , dependencyPath ? [ crates.${packageId}.crateName ]
-    , featuresByPackageId ? { }
+    , featuresByPackageId ? { target = { }; host = { }; }
     , target
+    , hostTarget ? target
+    , splitHost ? false
+    , # Whether this crate is resolved into `host`.
+      forHost ? false
     , # Adds devDependencies to the crate with rootPackageId.
       runTests ? false
     , ...
@@ -4184,110 +4712,208 @@ rec {
       assert (builtins.isList dependencyPath);
       assert (builtins.isAttrs featuresByPackageId);
       assert (builtins.isAttrs target);
+      assert (builtins.isAttrs hostTarget);
+      assert (builtins.isBool splitHost);
+      assert (builtins.isBool forHost);
       assert (builtins.isBool runTests);
       let
+        kind = if forHost then "host" else "target";
         crateConfig = crateConfigs."${packageId}" or (builtins.throw "Package not found: ${packageId}");
-        expandedFeatures = expandFeatures (crateConfig.features or { }) features;
-        enabledFeatures = enableFeatures (crateConfig.dependencies or [ ]) expandedFeatures;
-        depWithResolvedFeatures =
-          dependency:
-          let
-            inherit (dependency) packageId;
-            features = dependencyFeatures enabledFeatures dependency;
-          in
-          {
-            inherit packageId features;
-          };
+        enabledFeatures = expandAndEnableFeatures
+          (crateConfig.features or { })
+          ((crateConfig.dependencies or [ ]) ++ (crateConfig.buildDependencies or [ ]))
+          features;
+        # Whether `dependency` of this crate is resolved into `host`.
+        isHostDependency =
+          dependency: forHost || (splitHost && isProcMacroDependency crateConfigs dependency);
+        # Resolver "1" filters build dependencies for `target`, as it always
+        # did.
+        buildDependencyTarget = if splitHost then hostTarget else target;
         resolveDependencies =
-          cache: path: dependencies:
+          cache: dependencyTarget: isHost: dependencies:
             assert (builtins.isAttrs cache);
             assert (builtins.isList dependencies);
             let
               enabledDependencies = filterEnabledDependencies {
-                inherit dependencies target;
+                inherit dependencies;
+                target = dependencyTarget;
+                featureMap = crateConfig.features or { };
                 features = enabledFeatures;
               };
-              directDependencies = map depWithResolvedFeatures enabledDependencies;
-              foldOverCache = op: lib.foldl op cache directDependencies;
             in
-            foldOverCache (
-              cache:
-              { packageId, features }:
-              let
-                cacheFeatures = cache.${packageId} or { };
-                # `features` is the (small) incoming list; merge it into the set.
-                combinedFeatures = cacheFeatures // listToSet features;
-              in
-              if cache ? ${packageId} && cacheFeatures == combinedFeatures then
-                cache
-              else
-                mergePackageFeaturesImpl {
-                  features = builtins.attrNames combinedFeatures;
-                  featuresByPackageId = cache;
-                  inherit
-                    crateConfigs
-                    packageId
-                    target
-                    runTests
-                    rootPackageId
-                    ;
-                }
-            );
+            lib.foldl
+              (
+                cache: dependency:
+                let
+                  inherit (dependency) packageId;
+                  forHost = isHost dependency;
+                  dependencyKind = if forHost then "host" else "target";
+                  cacheFeatures = cache.${dependencyKind}.${packageId} or { };
+                  # The incoming feature list is small; merge it into the set.
+                  combinedFeatures = cacheFeatures // listToSet (dependencyFeatures enabledFeatures dependency);
+                in
+                if cache.${dependencyKind} ? ${packageId} && cacheFeatures == combinedFeatures then
+                  cache
+                else
+                  mergePackageFeaturesImpl {
+                    features = builtins.attrNames combinedFeatures;
+                    featuresByPackageId = cache;
+                    inherit
+                      crateConfigs
+                      packageId
+                      target
+                      hostTarget
+                      splitHost
+                      forHost
+                      runTests
+                      rootPackageId
+                      ;
+                  }
+              )
+              cache
+              enabledDependencies;
         cacheWithSelf =
           let
-            cacheFeatures = featuresByPackageId.${packageId} or { };
+            cacheFeatures = featuresByPackageId.${kind}.${packageId} or { };
             combinedFeatures = cacheFeatures // listToSet enabledFeatures;
           in
           featuresByPackageId
           // {
-            "${packageId}" = combinedFeatures;
+            ${kind} = featuresByPackageId.${kind} // {
+              "${packageId}" = combinedFeatures;
+            };
           };
-        cacheWithDependencies = resolveDependencies cacheWithSelf "dep" (
+        cacheWithDependencies = resolveDependencies cacheWithSelf (if forHost then hostTarget else target) isHostDependency (
           crateConfig.dependencies or [ ]
-          ++ lib.optionals (runTests && packageId == rootPackageId) (crateConfig.devDependencies or [ ])
+          ++ lib.optionals (runTests && !forHost && packageId == rootPackageId) (crateConfig.devDependencies or [ ])
         );
-        cacheWithAll = resolveDependencies cacheWithDependencies "build" (
+        cacheWithAll = resolveDependencies cacheWithDependencies (if forHost then hostTarget else buildDependencyTarget) (_: splitHost || forHost) (
           crateConfig.buildDependencies or [ ]
         );
       in
       cacheWithAll;
 
-  # Returns the enabled dependencies given the enabled features.
+  /*
+    Returns the enabled dependencies given the enabled (expanded) features.
+
+    featureMap is the crate's feature map. It tells which optional
+    dependencies have no implicit feature of their own name (see
+    `depsWithoutImplicitFeature`).
+  */
   filterEnabledDependencies =
     { dependencies
     , features
     , target
+    , featureMap ? { }
     ,
     }:
       assert (builtins.isList dependencies);
       assert (builtins.isList features);
       assert (builtins.isAttrs target);
+      assert (builtins.isAttrs featureMap);
 
       let
         # Identical for every dep in this call; build the predicate arg once.
         targetArgs = { inherit features target; };
+        withoutImplicitFeature = depsWithoutImplicitFeature featureMap;
       in
       lib.filter
         (
           dep:
           (dep.target or (features: true)) targetArgs
-          && (!(dep.optional or false) || builtins.any (doesFeatureEnableDependency dep) features)
+          && (
+            !(dep.optional or false)
+            || builtins.any (doesFeatureEnableDependency withoutImplicitFeature dep) features
+          )
         )
         dependencies;
 
-  # Returns whether the given feature should enable the given dependency.
+  /*
+    Returns the names (renames, if renamed) of the dependencies that have no
+    implicit feature of their own name, as an attrset `name -> 1`.
+
+    Cargo defines an implicit feature `<name> = [ "dep:<name>" ]` for an
+    optional dependency only if no feature refers to it as `dep:<name>` and
+    the crate has no feature `<name>` of its own. `cargo metadata` lists that
+    implicit feature in the feature map, so an entry that is exactly
+    `<name> = [ "dep:<name>" ]` counts as implicit here; so does an empty one,
+    as before (feature maps without `dep:` entries).
+    https://doc.rust-lang.org/cargo/reference/features.html#optional-dependencies
+  */
+  depsWithoutImplicitFeature =
+    featureMap:
+      assert (builtins.isAttrs featureMap);
+      listToSet (
+        lib.concatMap
+          (
+            feature:
+            let
+              entries = featureMap.${feature};
+              isImplicit = entries == [ "dep:${feature}" ] || entries == [ ];
+            in
+            lib.optional (!isImplicit) feature
+            ++ lib.concatMap
+              (
+                entry:
+                let
+                  depName = lib.removePrefix "dep:" entry;
+                in
+                lib.optional (lib.hasPrefix "dep:" entry && depName != feature) depName
+              )
+              entries
+          )
+          (builtins.attrNames featureMap)
+      );
+
+  /*
+    Returns whether the given (expanded) feature enables the given optional
+    dependency: `dep:<name>` and `<name>/<feature>` do, and so does the
+    implicit feature `<name>` where Cargo defines one. Where it does not
+    (`withoutImplicitFeature ? <name>`), a feature named `<name>` is the
+    crate's own feature: it enables the dependency only through a
+    `dep:<name>` it expands to.
+  */
   doesFeatureEnableDependency =
-    dependency:
+    withoutImplicitFeature: dependency:
     # Callers partially apply this once per dependency, then test every feature,
     # so hoist the dep-invariant strings out of the per-feature comparison.
     let
       name = dependency.rename or dependency.name;
+      hasImplicitFeature = !(withoutImplicitFeature ? ${name});
       depName = "dep:" + name;
       prefix = "${name}/";
       len = builtins.stringLength prefix;
     in
     feature:
-    feature == name || feature == depName || builtins.substring 0 len feature == prefix;
+    (hasImplicitFeature && feature == name)
+    || feature == depName
+    || builtins.substring 0 len feature == prefix;
+
+  /*
+    Expands inputFeatures with featureMap and adds the features of enabled
+    optional dependencies (`enableFeatures`), until the crate's own features
+    that `enableFeatures` adds (see there) are expanded too, e.g.
+    `serde = [ "dep:serde" "tinystr/serde" ]` enabled by `serde/derive`.
+    Implicit features (`<name> = [ "dep:<name>" ]`) add nothing new and are
+    not expanded again.
+  */
+  expandAndEnableFeatures =
+    featureMap: dependencies: inputFeatures:
+    let
+      expanded = expandFeatures featureMap inputFeatures;
+      enabled = enableFeatures featureMap dependencies expanded;
+      isImplicitFeature = feature: featureMap.${feature} == [ "dep:${feature}" ];
+      addedOwnFeatures = builtins.filter
+        (feature:
+          featureMap ? ${feature}
+          && !(isImplicitFeature feature)
+          && !(builtins.elem feature expanded))
+        enabled;
+    in
+    if addedOwnFeatures == [ ] then
+      enabled
+    else
+      expandAndEnableFeatures featureMap dependencies enabled;
 
   /*
     Returns the expanded features for the given inputFeatures by applying the
@@ -4325,23 +4951,45 @@ rec {
     indirectly by dependency features. This function mimics Cargo's behavior
     described in a note at:
     https://doc.rust-lang.org/nightly/cargo/reference/features.html#dependency-features
+
+    Like Cargo, it adds the feature `<name>` of an enabled optional dependency
+    only where the crate has such a feature:
+    - the implicit feature, which Cargo defines only if no feature of
+      featureMap names the dependency as `dep:<name>`: it is added however
+      the dependency is enabled;
+    - otherwise, a feature `<name>` the crate defines itself (e.g. reqwest's
+      `rustls`, which enables more than the `rustls` dependency): it is added
+      only by `<name>/<feature>` (not `<name>?/<feature>`, not `dep:<name>`).
+    https://doc.rust-lang.org/cargo/reference/features.html#optional-dependencies
+
+    The added features are not expanded: see `expandAndEnableFeatures`.
   */
   enableFeatures =
-    dependencies: features:
+    featureMap: dependencies: features:
+      assert (builtins.isAttrs featureMap);
       assert (builtins.isList features);
       assert (builtins.isList dependencies);
       let
+        withoutImplicitFeature = depsWithoutImplicitFeature featureMap;
         additionalFeatures = lib.concatMap
           (
             dependency:
               assert (builtins.isAttrs dependency);
               let
-                enabled = builtins.any (doesFeatureEnableDependency dependency) features;
+                name = dependency.rename or dependency.name;
+                hasImplicitFeature = !(withoutImplicitFeature ? ${name});
+                enabled = builtins.any (doesFeatureEnableDependency withoutImplicitFeature dependency) features;
+                enabledByDependencyFeature = builtins.any (lib.hasPrefix "${name}/") features;
               in
-              if (dependency.optional or false) && enabled then
-                [ (dependency.rename or dependency.name) ]
-              else
-                [ ]
+              lib.optional
+                (
+                  (dependency.optional or false)
+                  && (
+                    (hasImplicitFeature && enabled)
+                    || (enabledByDependencyFeature && featureMap ? ${name})
+                  )
+                )
+                name
           )
           dependencies;
       in
