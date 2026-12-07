@@ -5441,7 +5441,14 @@ rec {
     # Cargo's built-in defaults are added with `cargoProfileDefaults`.
     profilesFromCargoToml = {
       bench = {
+        codegen-units = 16;
+        debug = false;
+        debug-assertions = false;
         inherits = "release";
+        lto = false;
+        opt-level = 3;
+        overflow-checks = true;
+        strip = "none";
       };
       dev = {
         debug = "line-tables-only";
@@ -5451,7 +5458,15 @@ rec {
           };
         };
       };
-      release = { };
+      release = {
+        codegen-units = 16;
+        debug = false;
+        debug-assertions = false;
+        lto = false;
+        opt-level = 3;
+        overflow-checks = true;
+        strip = "none";
+      };
       test = {
         debug = "line-tables-only";
         inherits = "dev";
