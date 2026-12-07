@@ -51,6 +51,15 @@ unimplemented = "warn"
 # Silent truncation matters for timings and counts.
 as_conversions = "warn"
 
+[profile.release]
+opt-level = 3
+debug = false
+debug-assertions = false
+overflow-checks = true
+lto = false
+codegen-units = 16
+strip = "none"
+
 # Less debug info: line numbers in backtraces of this crate, none for
 # dependencies. Set `debug = true` locally when a debugger needs variables.
 [profile.dev]
