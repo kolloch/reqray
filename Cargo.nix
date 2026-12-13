@@ -73,7 +73,8 @@
   # to the crate's, other values replace them. Applied before
   # `defaultCrateOverrides`. Defaults to the contents of ./crate-config.nix
   # next to this file if it exists, called with `pkgs.callPackage` if it is a
-  # function. See https://nix-community.github.io/crate2nix/30_building/35_crate_config/
+  # function. Deprecated: use `crate2nixConfig`, see
+  # https://nix-community.github.io/crate2nix/30_building/35_crate_config/
   crateConfig ?
     if builtins.pathExists ./crate-config.nix then
       let
@@ -124,6 +125,20 @@
 }@cargoNixArgs:
 
 let
+  # The deprecation warning for `crateConfig` (if not `{ }`) or for an
+  # existing crate-config.nix (also an empty one). Keep in sync with
+  # `crateConfigWarning` in nix/crate2nix/default.nix and
+  # `crateConfigWarned` in lib/build-from-json.nix.
+  crateConfigWarning =
+    if cargoNixArgs ? crateConfig then
+      if crateConfig == { } then
+        null
+      else
+        "crate2nix: the `crateConfig` argument is deprecated and will be removed after crate2nix 0.16: use `crate2nixConfig` instead, see https://nix-community.github.io/crate2nix/30_building/35_crate_config/#migrating-to-crate2nixconfig"
+    else if builtins.pathExists ./crate-config.nix then
+      "crate2nix: crate-config.nix is deprecated and will be removed after crate2nix 0.16: move its settings to a `crate2nixConfig` module in crate2nix-config.nix, see https://nix-community.github.io/crate2nix/30_building/35_crate_config/#migrating-to-crate2nixconfig"
+    else
+      null;
   # The `crate2nixConfig` library, shipped with crate2nix, if this file can
   # use its interface.
   crate2nixConfigLib =
@@ -261,10 +276,20 @@ rec {
     # The test executables of your root crate, built with its dev-dependencies
     # but not run, in tests/, and tests.json with their targets.
     # Overridable like `build`.
-    buildTests = internal.buildRustCrateWithFeatures {
+    testBuildOnly = internal.buildRustCrateWithFeatures {
       inherit packageId;
       buildTests = true;
     };
+
+    # The checks that crate2nixConfig enables (`checks.<name>.enable`), e.g.
+    # `checks.tests`: derivations of their own, never part of `build`.
+    checks = internal.memberChecks packageId;
+
+    # A derivation that runs selected tests of `testBuildOnly` with the default
+    # runner: `runTests { kinds ? [ "lib" "bins" "integration" ]; targets ?
+    # null; inputs; env; flags; preRun; postRun; name; }`, with the
+    # settings of crate2nixConfig's `test.run` and then these.
+    runTests = internal.memberRunTests packageId;
 
     # Debug support which might change between releases.
     # File a bug if you depend on any for non-debug work!
@@ -281,16 +306,26 @@ rec {
         packageId = "reqray";
       };
       # The test executables, not run. Overridable like `build`.
-      buildTests = internal.buildRustCrateWithFeatures {
+      testBuildOnly = internal.buildRustCrateWithFeatures {
         packageId = "reqray";
         buildTests = true;
       };
+      # The checks that crate2nixConfig enables, e.g. `checks.tests`.
+      checks = internal.memberChecks packageId;
+      # Runs selected tests of `testBuildOnly`, e.g.
+      # `runTests { kinds = [ "integration" ]; targets = [ "api" ]; }`.
+      runTests = internal.memberRunTests packageId;
 
       # Debug support which might change between releases.
       # File a bug if you depend on any for non-debug work!
       debug = internal.debugCrate { inherit packageId; };
     };
   };
+
+  # The checks of all workspace members, for a flake's `checks`:
+  # `"<member>-<check>"`, e.g. `my_server-tests`. Which checks exist is
+  # decided by crate2nixConfig (`checks.<name>.enable`); none without it.
+  checks = internal.flatChecks workspaceMembers;
 
   # A derivation that joins the outputs of all workspace members together.
   #
@@ -2463,6 +2498,42 @@ rec {
         version = "0.5.0-alpha.0";
         edition = "2024";
         readme = "README.md";
+        cargoLints = {
+          clippy = {
+            all = {
+              level = "warn";
+              priority = -1;
+            };
+            allow_attributes = "warn";
+            allow_attributes_without_reason = "warn";
+            as_conversions = "warn";
+            dbg_macro = "warn";
+            pedantic = {
+              level = "warn";
+              priority = -1;
+            };
+            todo = "warn";
+            unimplemented = "warn";
+          };
+          rust = {
+            missing_debug_implementations = "warn";
+            rust_2018_idioms = {
+              level = "warn";
+              priority = -1;
+            };
+            unreachable_pub = "warn";
+            unsafe_code = "forbid";
+            unused_lifetimes = "warn";
+            unused_qualifications = "warn";
+          };
+        };
+        testTargets = [
+          {
+            name = "stress";
+            path = "tests/stress.rs";
+            requiredFeatures = [ ];
+          }
+        ];
         localCrate = {
           relativePath = "";
           src = localCratesSrc "";
@@ -6516,6 +6587,15 @@ rec {
         fileset = localCratesFileset crate;
       };
 
+    # Whether the `buildRustCrate` that built `drv`, a crate derivation, supports
+    # the crate2nix-specific `feature` (see requireBuildRustCrateFeature).
+    buildRustCrateSupports =
+      feature: drv:
+      let
+        marker = drv.crate2nix or { };
+      in
+      (marker.builder or null) == "crate2nix" && builtins.elem feature (marker.features or [ ]);
+
     /*
       Returns `drv`, a crate derivation, if the `buildRustCrate` that built it
       supports the crate2nix-specific `feature`, and fails with an explanation
@@ -6618,13 +6698,22 @@ rec {
 
       With `doctests`, it also has the `doctest` output of crate2nix's
       buildRustCrate (`buildDoctests`) for running the documentation tests.
+
+      With `testKinds` (a list of "lib", "bin" and "test", as in tests.json),
+      crate2nix's buildRustCrate builds only the test executables of these
+      kinds and what they need (its `testKinds`); other builders build all of
+      them. `null` builds all of them.
     */
     crateTestBuild =
       {
         testCrate,
         crateConfig ? { },
         doctests ? false,
+        testKinds ? null,
       }:
+      let
+        passTestKinds = testKinds != null && buildRustCrateSupports "testKinds" testCrate;
+      in
       (testCrate.override (
         _:
         {
@@ -6632,6 +6721,9 @@ rec {
         }
         // lib.optionalAttrs doctests {
           buildDoctests = true;
+        }
+        // lib.optionalAttrs passTestKinds {
+          inherit testKinds;
         }
       )).overrideAttrs
         (
@@ -6663,6 +6755,16 @@ rec {
                     crate2nixAddBin "$(basename "$i" .rs)"
                   done
                 '';
+            # With `testKinds`, crate2nix's buildRustCrate builds
+            # target/cargo-bin-exe only for integration tests, and records the
+            # binaries whose tests it built in target/test-bins, also with crate
+            # overrides.
+            testBinsFromBuild = lib.optionalString passTestKinds ''
+              elif [ -e target/test-bins ]; then
+                while IFS= read -r bin; do
+                  [ -z "$bin" ] || crate2nixAddBin "$bin"
+                done <target/test-bins
+            '';
           in
           {
             nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.buildPackages.jq ];
@@ -6689,7 +6791,7 @@ rec {
                     [ -x "$i" ] || continue
                     crate2nixAddBin "$(basename "$i")"
                   done
-                else
+                ${testBinsFromBuild}else
                   : # crateBin may be empty
                   ${configuredBins}
                 fi
@@ -6746,6 +6848,373 @@ rec {
           }
         );
 
+    # The kinds of tests of crate2nixConfig's `test.run` (and `runTests`),
+    # with the kinds of tests.json.
+    testRunKinds = {
+      lib = "lib";
+      bins = "bin";
+      integration = "test";
+      doc = "doc";
+    };
+
+    # `test.run` without settings, see `testRunFor`.
+    emptyTestRun = {
+      "*" = {
+        enable = null;
+        inputs = [ ];
+        env = { };
+        flags = [ ];
+        preRun = "";
+        postRun = "";
+      };
+    }
+    // lib.mapAttrs (_: _: { }) testRunKinds;
+
+    /*
+      The derivation that runs the test executables of the kinds `testKinds`
+      ("lib", "bin", "test", "doc", see selectedTestKinds) of `testCrate`, the
+      crate built in the test graph, with the crate's binaries next to them.
+      Its output is the log.
+
+      With crate2nix's buildRustCrate and a test build of all kinds of tests
+      (`testBuild`, or all kinds in `testKinds`), the binaries are those of the
+      test build, built for CARGO_BIN_EXE_<name>, so that running the tests
+      doesn't need `crate`, the normal build. Otherwise they are those of
+      `crate`: a test build of only some kinds may have none.
+
+      crateConfig: the config of the crate, for its binary targets
+      testCrateFlags: list of flags to pass to the test exectuable
+      testInputs: list of packages that should be available during test execution
+      inCheckPhase: run the tests in the `checkPhase`, between `runHook
+        preCheck` and `runHook postCheck`, so that setup hooks such as nixpkgs'
+        `postgresqlTestHook` work, as the `tests` check does. `runTests` runs
+        them in the `buildPhase`, so that its derivations don't change.
+      testBuild: the test build of `testCrate` (see `crateTestBuild`), if it is
+        shared with other derivations, e.g. by the `tests` and `doctests` checks;
+        with doctests if "doc" is in `testKinds`.
+      run: crate2nixConfig's `test.run` settings of the crate (see
+        `testRunFor`): each test executable runs with the settings of its
+        target, and those that aren't enabled are skipped.
+      only: with `run`, the names of the targets to run, whatever `run`
+        enables, or `null`.
+      extraRun: with `run`, settings (as `run."*"`) after all of `run`'s.
+    */
+    testRun =
+      {
+        crate,
+        testCrate,
+        crateConfig ? { },
+        testKinds,
+        testCrateFlags ? [ ],
+        testInputs ? [ ],
+        testPreRun ? "",
+        testPostRun ? "",
+        name ? "run-tests-${testCrate.name}",
+        inCheckPhase ? false,
+        testBuild ? null,
+        run ? null,
+        only ? null,
+        extraRun ? null,
+      }:
+      let
+        # The documentation tests of the library, unless it has
+        # `doctest = false`.
+        runDoctests = lib.elem "doc" testKinds && (crateConfig.libDoctest or true);
+        # Without `testBuild`, the kinds of test executables to build: only
+        # those that run. With all of them, `null`: the test build stays that
+        # of `testBuildOnly`, so that both are built once.
+        testBuildKinds =
+          let
+            kinds = lib.filter (kind: kind != "doc") testKinds;
+          in
+          if
+            lib.all (kind: lib.elem kind kinds) [
+              "lib"
+              "bin"
+              "test"
+            ]
+          then
+            null
+          else
+            kinds;
+        drv =
+          if testBuild != null then
+            testBuild
+          else
+            crateTestBuild {
+              inherit testCrate crateConfig;
+              doctests = runDoctests;
+              testKinds = testBuildKinds;
+            };
+        # If the user hasn't set any pre/post commands, we don't want to
+        # insert empty lines. This means that any existing users of crate2nix
+        # don't get a spurious rebuild unless they set these explicitly.
+        testCommandFor =
+          command:
+          pkgs.lib.concatStringsSep "\n" (
+            pkgs.lib.filter (s: s != "") [
+              testPreRun
+              "${command} 2>&1 | tee -a $out"
+              testPostRun
+            ]
+          );
+        testCommand = testCommandFor "$f $testCrateFlags";
+        # See above.
+        binariesFromTestBuild =
+          buildRustCrateSupports "testKinds" testCrate && (testBuild != null || testBuildKinds == null);
+        # Like cargo, rustdoc gets the `[env]` variables of
+        # .cargo/config.toml (but not its rustflags, which cargo only
+        # passes to rustc).
+        dotCargoConfigEnv = dotCargoConfigResolved.env.vars;
+        doctestCommandWith =
+          args:
+          if dotCargoConfigEnv == { } then
+            "$f $doctestFlags${args}"
+          else
+            "(source ${pkgs.buildPackages.writeText "crate2nix-cargo-config-env.sh" (dotCargoConfigLib.envHookScript dotCargoConfigEnv)}; crate2nixSetCargoConfigEnv; exec $f $doctestFlags${args})";
+        doctestCommand = doctestCommandWith "";
+        # With `run` (crate2nixConfig's `test.run`, see `testRunFor`): the
+        # settings of each test target, from the most general to the most
+        # specific of `run."*"`, `run.<kind>."*"` and `run.<kind>.<target>`.
+        configKinds = lib.mapAttrs' (kind: jsonKind: lib.nameValuePair jsonKind kind) testRunKinds;
+        # The settings of the target `name` (`"*"` for one without settings of
+        # its own) of the kind `jsonKind`, as in tests.json.
+        targetSettings =
+          jsonKind: name:
+          let
+            kind = run.${configKinds.${jsonKind}} or { };
+            levels = [
+              run."*"
+            ]
+            ++ lib.optional (kind ? "*") kind."*"
+            ++ lib.optional (name != "*" && kind ? ${name}) kind.${name}
+            ++ lib.optional (extraRun != null) extraRun;
+            enables = builtins.filter (e: e != null) (map (l: l.enable) levels);
+            envValue =
+              v:
+              if builtins.isBool v then
+                (if v then "1" else "")
+              else if builtins.isInt v then
+                toString v
+              else
+                "${v}";
+          in
+          {
+            enable =
+              if only != null then
+                lib.elem jsonKind testKinds && lib.elem name only
+              else if enables == [ ] then
+                lib.elem jsonKind testKinds
+              else
+                lib.last enables;
+            env = lib.mapAttrs (_: envValue) (lib.foldl' (env: l: env // l.env) { } levels);
+            flags = lib.concatMap (l: l.flags) levels;
+            preRun = lib.concatStringsSep "\n" (builtins.filter (s: s != "") (map (l: l.preRun) levels));
+            postRun = lib.concatStringsSep "\n" (builtins.filter (s: s != "") (map (l: l.postRun) levels));
+          };
+        # A shell command that runs the test `$f` of the kind `jsonKind` and
+        # with the name `name` with its settings; `command flags` is the
+        # command with the flags of the settings.
+        runTargetWith =
+          command: jsonKind: name:
+          let
+            s = targetSettings jsonKind name;
+          in
+          if !s.enable then
+            ''echo "Skipping the $kind test $name: ${
+              if only != null then "not selected" else "not enabled in test.run"
+            }" | tee -a $out''
+          else
+            ''
+              (
+                ${
+                  lib.concatStrings (lib.mapAttrsToList (n: v: "export ${n}=${lib.escapeShellArg v}\n") s.env)
+                }${s.preRun}
+                ${command s.flags} 2>&1 | tee -a $out
+                ${s.postRun}
+              )${lib.optionalString (only != null) "\ncrate2nixRan=\"$crate2nixRan $name\""}'';
+        # The shell `case` that runs the test executable `$f` of the kind
+        # `$kind` and the name `$name` with its settings.
+        runTargetCase =
+          command:
+          let
+            branch = pattern: body: "  ${pattern})\n${body}\n  ;;\n";
+            jsonKinds = builtins.filter (k: lib.elem k testKinds) (builtins.attrValues testRunKinds);
+            named = lib.concatMap (
+              jsonKind:
+              map (name: branch (lib.escapeShellArg "${jsonKind}/${name}") (runTargetWith command jsonKind name))
+                (
+                  lib.unique (
+                    builtins.filter (n: n != "*") (builtins.attrNames (run.${configKinds.${jsonKind}} or { }))
+                    ++ (if only == null then [ ] else only)
+                  )
+                )
+            ) jsonKinds;
+            general = map (
+              jsonKind: branch "${lib.escapeShellArg jsonKind}/*" (runTargetWith command jsonKind "*")
+            ) jsonKinds;
+          in
+          ''
+            case "$kind/$name" in
+            ${lib.concatStrings (named ++ general)}esac
+          '';
+        # The `inputs` of the settings of the selected kinds.
+        runInputs = lib.optionals (run != null) (
+          run."*".inputs
+          ++ lib.optionals (extraRun != null) extraRun.inputs
+          ++ lib.concatMap (
+            jsonKind: lib.concatMap (s: s.inputs) (builtins.attrValues (run.${configKinds.${jsonKind}} or { }))
+          ) testKinds
+        );
+        script = ''
+          set -e
+          export RUST_BACKTRACE=1
+
+          # The log, also if no test is selected.
+          touch $out
+
+          # build outputs
+          testRoot=target/debug
+          mkdir -p $testRoot
+
+          # executables of the crate
+          # we copy to prevent std::env::current_exe() to resolve to a store location
+          ${
+            if binariesFromTestBuild then
+              ''
+                # (those of the test build)
+                for i in ${drv}/bin/*; do
+                  cp -r "$i" "$testRoot"
+                done''
+            else
+              ''
+                for i in ${crate}/bin/*; do
+                  cp -r "$i" "$testRoot"
+                done''
+          }
+          chmod +w -R .
+
+        ''
+        + (
+          if run == null then
+            ''
+              # The test executables of the selected kinds, see tests.json.
+              selected=$(jq -r --argjson kinds ${lib.escapeShellArg (builtins.toJSON testKinds)} \
+                'to_entries[] | select(.value.kind as $k | $kinds | index($k)) | .key' \
+                ${drv}/tests.json)
+
+              # The test executables are named <name>-<hash>, like cargo
+              # names them, so they don't collide with the executables of
+              # the crate.
+              for file in $selected; do
+                f=$testRoot/$file
+                cp ${drv}/tests/$file $f
+                ${testCommand}
+              done
+            ''
+          else
+            ''
+              # The test executables of the selected kinds, see tests.json,
+              # each with the settings of its target.
+              selected=$(jq -r --argjson kinds ${lib.escapeShellArg (builtins.toJSON testKinds)} \
+                'to_entries[] | select(.value.kind as $k | $kinds | index($k)) | "\(.key) \(.value.kind) \(.value.name)"' \
+                ${drv}/tests.json)
+
+              crate2nixRan=""
+              # On file descriptor 3, so that the tests don't read it.
+              while read -r file kind name <&3; do
+                [ -n "$file" ] || continue
+                f=$testRoot/$file
+                cp ${drv}/tests/$file $f
+                ${runTargetCase (flags: "$f $testCrateFlags ${lib.escapeShellArgs flags}")}
+              done 3<<<"$selected"
+            ''
+        )
+        + lib.optionalString runDoctests (
+          if run == null then
+            ''
+
+              # The documentation tests, with rustdoc --test. Without a
+              # library, there is no runner.
+              f=${drv.doctest}/bin/run-doctests
+              if [ -x "$f" ]; then
+                ${testCommandFor doctestCommand}
+              fi
+            ''
+          else
+            ''
+
+              # The documentation tests, with rustdoc --test. Without a
+              # library, there is no runner.
+              f=${drv.doctest}/bin/run-doctests
+              kind=doc
+              name=${
+                lib.escapeShellArg (lib.replaceStrings [ "-" ] [ "_" ] (testCrate.libName or testCrate.crateName))
+              }
+              if [ -x "$f" ]; then
+                ${runTargetCase (
+                  flags:
+                  doctestCommandWith (lib.concatMapStrings (flag: " --test-args ${lib.escapeShellArg flag}") flags)
+                )}
+              fi
+            ''
+        )
+        # With `only`: every selected target ran.
+        + lib.optionalString (only != null) ''
+
+          for target in ${lib.escapeShellArgs only}; do
+            case " $crate2nixRan " in
+              *" $target "*) ;;
+              *)
+                echo "The selected test target $target is not among the test executables (tests.json) of the kinds ${lib.concatStringsSep ", " testKinds}" >&2
+                exit 1
+                ;;
+            esac
+          done
+        '';
+      in
+      pkgs.stdenvNoCC.mkDerivation (
+        {
+          inherit name;
+
+          inherit (crate) src;
+
+          inherit testCrateFlags;
+
+          dontInstall = true;
+
+          nativeBuildInputs = [ pkgs.buildPackages.jq ] ++ runInputs;
+
+          buildInputs = testInputs;
+
+          passthru = {
+            # The test executables, as `testBuildOnly` builds them (with
+            # `"doc"`, plus the `doctest` output).
+            testCrate = drv;
+          };
+
+        }
+        // (
+          if inCheckPhase then
+            {
+              dontConfigure = true;
+              dontBuild = true;
+              doCheck = true;
+              checkPhase = "runHook preCheck\n" + script + "\nrunHook postCheck\n";
+            }
+          else
+            { buildPhase = script; }
+        )
+        // lib.optionalAttrs runDoctests {
+          # Like cargo, the flags for the test executables also go to the
+          # documentation tests.
+          doctestFlags = lib.concatMap (flag: [
+            "--test-args"
+            flag
+          ]) testCrateFlags;
+        }
+      );
+
     /*
       Returns a crate which depends on successful test execution
       of crate given as the second argument.
@@ -6773,113 +7242,18 @@ rec {
       assert builtins.typeOf testPreRun == "string";
       assert builtins.typeOf testPostRun == "string";
       let
-        # override the `crate` so that it will build and execute tests instead of
-        # building the actual lib and bin targets We just have to pass `--test`
-        # to rustc and it will do the right thing.  We execute the tests and copy
-        # their log and the test executables to $out for later inspection.
-        test =
-          let
-            # The documentation tests of the library, unless it has
-            # `doctest = false`.
-            runDoctests = lib.elem "doc" testKinds && (crateConfig.libDoctest or true);
-            drv = crateTestBuild {
-              inherit testCrate crateConfig;
-              doctests = runDoctests;
-            };
-            # If the user hasn't set any pre/post commands, we don't want to
-            # insert empty lines. This means that any existing users of crate2nix
-            # don't get a spurious rebuild unless they set these explicitly.
-            testCommandFor =
-              command:
-              pkgs.lib.concatStringsSep "\n" (
-                pkgs.lib.filter (s: s != "") [
-                  testPreRun
-                  "${command} 2>&1 | tee -a $out"
-                  testPostRun
-                ]
-              );
-            testCommand = testCommandFor "$f $testCrateFlags";
-            # Like cargo, rustdoc gets the `[env]` variables of
-            # .cargo/config.toml (but not its rustflags, which cargo only
-            # passes to rustc).
-            dotCargoConfigEnv = dotCargoConfigResolved.env.vars;
-            doctestCommand =
-              if dotCargoConfigEnv == { } then
-                "$f $doctestFlags"
-              else
-                "(source ${pkgs.buildPackages.writeText "crate2nix-cargo-config-env.sh" (dotCargoConfigLib.envHookScript dotCargoConfigEnv)}; crate2nixSetCargoConfigEnv; exec $f $doctestFlags)";
-          in
-          pkgs.stdenvNoCC.mkDerivation (
-            {
-              name = "run-tests-${testCrate.name}";
-
-              inherit (crate) src;
-
-              inherit testCrateFlags;
-
-              dontInstall = true;
-
-              nativeBuildInputs = [ pkgs.buildPackages.jq ];
-
-              buildInputs = testInputs;
-
-              passthru = {
-                # The test executables, as `buildTests` builds them (with
-                # `"doc"`, plus the `doctest` output).
-                testCrate = drv;
-              };
-
-              buildPhase = ''
-                set -e
-                export RUST_BACKTRACE=1
-
-                # The log, also if no test is selected.
-                touch $out
-
-                # build outputs
-                testRoot=target/debug
-                mkdir -p $testRoot
-
-                # executables of the crate
-                # we copy to prevent std::env::current_exe() to resolve to a store location
-                for i in ${crate}/bin/*; do
-                  cp -r "$i" "$testRoot"
-                done
-                chmod +w -R .
-
-                # The test executables of the selected kinds, see tests.json.
-                selected=$(jq -r --argjson kinds ${lib.escapeShellArg (builtins.toJSON testKinds)} \
-                  'to_entries[] | select(.value.kind as $k | $kinds | index($k)) | .key' \
-                  ${drv}/tests.json)
-
-                # The test executables are named <name>-<hash>, like cargo
-                # names them, so they don't collide with the executables of
-                # the crate.
-                for file in $selected; do
-                  f=$testRoot/$file
-                  cp ${drv}/tests/$file $f
-                  ${testCommand}
-                done
-              ''
-              + lib.optionalString runDoctests ''
-
-                # The documentation tests, with rustdoc --test. Without a
-                # library, there is no runner.
-                f=${drv.doctest}/bin/run-doctests
-                if [ -x "$f" ]; then
-                  ${testCommandFor doctestCommand}
-                fi
-              '';
-            }
-            // lib.optionalAttrs runDoctests {
-              # Like cargo, the flags for the test executables also go to the
-              # documentation tests.
-              doctestFlags = lib.concatMap (flag: [
-                "--test-args"
-                flag
-              ]) testCrateFlags;
-            }
-          );
+        test = testRun {
+          inherit
+            crate
+            testCrate
+            crateConfig
+            testKinds
+            testCrateFlags
+            testInputs
+            testPreRun
+            testPostRun
+            ;
+        };
       in
       pkgs.runCommand "${crate.name}-linked"
         {
@@ -7489,6 +7863,265 @@ rec {
         };
 
     /*
+      The checks of the workspace member `packageId` that crate2nixConfig
+      enables (`checks.<name>.enable`), by name, built with `rootFeatures`:
+
+      * `tests`: all its test executables (the unit tests of the library and
+        the binaries, and the integration tests), run in one derivation, in
+        its `checkPhase` (see `testRun`).
+      * `doctests`: the documentation tests of its library (`rustdoc --test`), in
+        the same way; needs crate2nix's buildRustCrate. With `tests`, both
+        share one test build.
+      * `clippy`: the member compiled once more with `clippy-driver`, with its
+        lints uncapped and `checks.clippy.args`; needs crate2nix's
+        buildRustCrate.
+
+      Never part of the member's `build`. Checks that run executables of the
+      host platform are left out if the build platform can't run them. None
+      without a crate2nixConfig, as in crate2nix 0.15.
+    */
+    memberChecks = packageId: (memberTesting packageId).checks;
+
+    # `memberTesting packageId`'s `runTests`.
+    memberRunTests = packageId: (memberTesting packageId).runTests;
+
+    /*
+      The testing attributes of the workspace member `packageId`, sharing one
+      test build (that of `testBuildOnly`, with the `doctest` output if the
+      `doctests` check is enabled):
+
+      * `checks`: see `memberChecks`.
+      * `runTests { kinds ? [ "lib" "bins" "integration" ], targets ? null,
+        inputs ? [ ], env ? { }, flags ? [ ], preRun ? "", postRun ? "",
+        name ? "<crate>-run-tests" }`: a derivation that runs the selected
+        tests of the test build with the default runner: those of the kinds
+        `kinds` (`lib`, `bins`, `integration`, `doc`), only the targets
+        `targets` if given (whether `test.run` enables them or not), with
+        the `test.run` settings and then these.
+    */
+    memberTesting =
+      packageId:
+      let
+        enabled = if usesCrate2nixConfig then crate2nixConfigResolved.checksFor packageId else { };
+        canRun = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
+        graphWith =
+          runTests:
+          builtRustCratesWithFeatures {
+            inherit packageId runTests;
+            features = rootFeatures;
+          };
+        builtWith = runTests: (graphWith runTests).crates.${packageId};
+        crate = builtWith false;
+        crateConfig = crates.${packageId} or { };
+        doc = enabled.doctests.enable or false;
+        testCrate = builtWith true;
+        # Only `doc` needs crate2nix's buildRustCrate: with another one,
+        # `tests` keeps working.
+        docTestCrate = requireBuildRustCrateFeature "the `doctests` check" "doctests" testCrate;
+        supportsDoctests =
+          (testCrate.crate2nix.builder or null) == "crate2nix"
+          && builtins.elem "doctests" (testCrate.crate2nix.features or [ ]);
+        testBuildWith =
+          testCrate: doctests:
+          crateTestBuild {
+            inherit testCrate crateConfig;
+            doctests = doctests && (crateConfig.libDoctest or true);
+          };
+        # One test build for both `tests` and `doc`, with doctests, so that
+        # the test executables compile once.
+        testBuilds = {
+          tests = testBuildWith testCrate (doc && supportsDoctests);
+          doctests = testBuildWith docTestCrate true;
+        };
+        check =
+          name: testKinds:
+          testRun {
+            inherit
+              crate
+              testCrate
+              crateConfig
+              testKinds
+              ;
+            testBuild = testBuilds.${name};
+            name = "${crate.name}-${name}";
+            inCheckPhase = true;
+            run = configRun;
+          };
+        configRun =
+          if usesCrate2nixConfig then crate2nixConfigResolved.testRunFor packageId else emptyTestRun;
+        # The names of the targets of each kind, as in tests.json.
+        knownTargets =
+          let
+            libName = lib.replaceStrings [ "-" ] [ "_" ] (crateConfig.libName or crateConfig.crateName);
+          in
+          {
+            lib = [ libName ];
+            bins = map (b: b.name) (crateConfig.crateBin or [ ]);
+            integration = map (t: t.name) (crateConfig.testTargets or [ ]);
+            doc = [ libName ];
+          };
+        runTests =
+          {
+            kinds ? [
+              "lib"
+              "bins"
+              "integration"
+            ],
+            targets ? null,
+            inputs ? [ ],
+            env ? { },
+            flags ? [ ],
+            preRun ? "",
+            postRun ? "",
+            name ? "${crate.name}-run-tests",
+          }:
+          let
+            kindOf =
+              kind:
+              testRunKinds.${kind}
+                or (throw "crate2nix: runTests: unknown kind `${toString kind}`, expected one of ${lib.concatStringsSep ", " (builtins.attrNames testRunKinds)}");
+            known = lib.concatMap (kind: knownTargets.${kind} or [ ]) kinds;
+            unknown = builtins.filter (t: !(lib.elem t known)) (if targets == null then [ ] else targets);
+            testKinds = map kindOf kinds;
+          in
+          if !canRun then
+            throw "crate2nix: runTests: ${crate.crateName} is built for ${stdenv.hostPlatform.config}, whose test executables can't run on ${stdenv.buildPlatform.config}"
+          else if targets == [ ] then
+            throw "crate2nix: runTests: `targets` is empty; leave it out to run all tests of the kinds"
+          else if unknown != [ ] then
+            throw "crate2nix: runTests: ${crate.crateName} has no targets ${lib.concatStringsSep ", " unknown} of the kinds ${lib.concatStringsSep ", " kinds}; it has: ${lib.concatStringsSep ", " known}"
+          else
+            testRun {
+              inherit
+                crate
+                testCrate
+                crateConfig
+                testKinds
+                name
+                ;
+              testBuild = if lib.elem "doc" testKinds then testBuilds.doctests else testBuilds.tests;
+              inCheckPhase = true;
+              run = configRun;
+              only = targets;
+              extraRun = {
+                enable = null;
+                inherit
+                  inputs
+                  env
+                  flags
+                  preRun
+                  postRun
+                  ;
+              };
+            };
+        # The member compiled once more with clippy-driver, in the graph of
+        # `build`: the dependencies are those of `build`.
+        clippy =
+          let
+            graph = graphWith false;
+            # The same profile as `build`: an opt-level of its own would change
+            # `cfg(debug_assertions)`.
+            buildRustCrate =
+              args:
+              let
+                d = graph.context.buildRustCrate (
+                  args
+                  // {
+                    useClippy = true;
+                    # Lints fire and `deny` fails: no cap, whatever the
+                    # crate's `capLints` (e.g. "warn" of the base config
+                    # "0.16").
+                    capLints = "forbid";
+                    # As flags, before the `args`.
+                    lints = { };
+                  }
+                );
+                # After all other flags, also crate2nixConfig's
+                # `extraRustcOpts` (arguments of buildRustCrate, too), so that
+                # the `args` override them. buildRustCrate would put the
+                # `lints` after `extraRustcOpts`.
+                flags = lintsToRustcFlags (args.lints or { }) ++ enabled.clippy.args;
+              in
+              # Without `override`, not crate2nix's buildRustCrate: the check
+              # fails with `requireBuildRustCrateFeature`.
+              if d ? override then
+                d.override (a: {
+                  extraRustcOpts = (a.extraRustcOpts or [ ]) ++ flags;
+                })
+              else
+                d;
+            drv = buildCrateInGraph {
+              graph = graph // {
+                context = graph.context // {
+                  inherit buildRustCrate;
+                };
+              };
+              inherit packageId;
+              withDevDependencies = false;
+            };
+          in
+          (requireBuildRustCrateFeature "the `clippy` check" "clippy" drv).overrideAttrs (old: {
+            name = "${old.name}-clippy";
+          });
+      in
+      {
+        checks =
+          lib.optionalAttrs canRun (
+            lib.optionalAttrs (enabled.tests.enable or false) {
+              tests = check "tests" (selectedTestKinds true);
+            }
+            // lib.optionalAttrs doc { doctests = check "doctests" [ "doc" ]; }
+          )
+          // lib.optionalAttrs (enabled.clippy.enable or false) { inherit clippy; };
+        inherit runTests;
+      };
+
+    /*
+      The rustc flags of a `[lints]` table, as buildRustCrate's
+      `lintsToRustcFlags` makes them (which it doesn't export): sorted by
+      priority, so that later flags override earlier ones.
+    */
+    lintsToRustcFlags =
+      lints:
+      let
+        levelFlag = {
+          allow = "-A";
+          warn = "-W";
+          force-warn = "--force-warn";
+          deny = "-D";
+          forbid = "-F";
+        };
+        normalize = val: { priority = 0; } // (if builtins.isString val then { level = val; } else val);
+        entries = lib.concatLists (
+          lib.mapAttrsToList (
+            tool:
+            lib.mapAttrsToList (
+              name: val:
+              let
+                e = normalize val;
+              in
+              {
+                inherit (e) priority;
+                flag = "${levelFlag.${e.level}} ${if tool == "rust" then "" else "${tool}::"}${name}";
+              }
+            )
+          ) lints
+        );
+      in
+      map (e: e.flag) (lib.sort (a: b: a.priority < b.priority) entries);
+
+    /*
+      The checks of the workspace members `members` (`{ <name> = { checks;
+      ... }; }`, as `workspaceMembers`), flat for a flake's `checks`:
+      `"<member>-<check>"`.
+    */
+    flatChecks =
+      members:
+      lib.concatMapAttrs (
+        name: member: lib.mapAttrs' (check: lib.nameValuePair "${name}-${check}") member.checks
+      ) members;
+
+    /*
       The resolved features of the crates in the closure of the root crate
       `packageId`, as `builtRustCratesWithFeatures` builds them: resolved for
       this root alone with featureUnification = "package", together with all
@@ -7605,7 +8238,7 @@ rec {
           crates = shared.crates // {
             ${packageId} = buildCrateInGraph {
               graph = shared;
-              inherit packageId buildRustCrateForPkgsFunc;
+              inherit packageId;
               withDevDependencies = true;
             };
           };
@@ -7661,8 +8294,8 @@ rec {
       The memoized derivations of all `crateConfigs` with the resolved features
       `mergedFeatures` (`{ target; host; }`, see `mergePackageFeaturesByKind`),
       built for `pkgs` with the cargo profile `profile` (see
-      `graphCargoProfile`): `{ crates; target; features; build; pkgs; forHost;
-      profile; }`, where `build` is the same for the crates built for the build
+      `graphCargoProfile`): `{ crates; target; features; build; pkgs; context;
+      forHost; profile; }` (`context` is the `cratePkgsContext` of `pkgs`), where `build` is the same for the crates built for the build
       platform (proc-macros, build dependencies and their dependencies), with
       the `host` features. `withDevDependencies packageId` tells whether that
       crate gets its dev-dependencies (only in the graph for the target).
@@ -7677,31 +8310,43 @@ rec {
         profile,
       }:
       let
+        # `context` is the `cratePkgsContext` of the package set: within this
+        # call, the graphs for the same package set share it.
         mkBuiltByPackageIdByPkgs =
-          pkgs: forHost:
+          context: forHost:
           let
+            inherit (context) pkgs;
             self = {
               crates = lib.mapAttrs (
                 packageId: _value:
                 buildCrateInGraph {
                   graph = self;
-                  inherit crateConfigs buildRustCrateForPkgsFunc packageId;
+                  inherit crateConfigs packageId;
                   withDevDependencies = !forHost && withDevDependencies packageId;
                 }
               ) crateConfigs;
-              inherit pkgs forHost profile;
+              inherit
+                pkgs
+                context
+                forHost
+                profile
+                ;
               target = makeTarget pkgs.stdenv.hostPlatform;
               features = if forHost then mergedFeatures.host else mergedFeatures.target;
               build = buildTimeGraph {
                 inherit pkgs forHost self;
                 separateHost = separateHostCargoProfile profile || crate2nixConfigSplitsRoles;
-                mkGraph = _toBuildPackages: mkBuiltByPackageIdByPkgs;
+                mkGraph =
+                  toBuildPackages: buildPkgs:
+                  mkBuiltByPackageIdByPkgs (
+                    if toBuildPackages then cratePkgsContext buildRustCrateForPkgsFunc buildPkgs else context
+                  );
               };
             };
           in
           self;
       in
-      mkBuiltByPackageIdByPkgs pkgs false;
+      mkBuiltByPackageIdByPkgs (cratePkgsContext buildRustCrateForPkgsFunc pkgs) false;
 
     /*
       The build-time crate graph (for proc-macros and build dependencies) of
@@ -7738,7 +8383,6 @@ rec {
       {
         graph,
         crateConfigs ? crates,
-        buildRustCrateForPkgsFunc,
         packageId,
         withDevDependencies,
       }:
@@ -7748,11 +8392,10 @@ rec {
       buildCrateDerivation {
         inherit
           crateConfigs
-          buildRustCrateForPkgsFunc
           packageId
           features
           ;
-        inherit (graph) pkgs profile forHost;
+        inherit (graph) context profile forHost;
         isTestRoot = withDevDependencies;
         enabled = enabledCrateDependencies {
           inherit
@@ -7829,6 +8472,16 @@ rec {
           apply = cargoProfilesApply (args ? cargoProfile);
         };
         separateHost = separateHostCargoProfile profile || crate2nixConfigSplitsRoles;
+        # The `cratePkgsContext` of `pkgs`, with that of its `buildPackages`
+        # as `build` (and so on, lazily): shared by the graphs of all roots.
+        contexts =
+          let
+            mk = pkgs: {
+              context = cratePkgsContext buildRustCrateForPkgsFunc pkgs;
+              build = mk pkgs.buildPackages;
+            };
+          in
+          mk pkgs;
         # The per-root counterpart of `builtByPackageIdByPkgs` in
         # `builtRustCratesWithFeatures`, with crate keys in place of crate
         # derivations. `depth` counts `buildPackages` steps from `pkgs`; as
@@ -7843,8 +8496,9 @@ rec {
               builtins.removeAttrs args [ "packageIds" ] // { packageId = rootPackageId; }
             );
             mkKeyedGraph =
-              depth: pkgs: forHost:
+              depth: contexts: forHost:
               let
+                inherit (contexts.context) pkgs;
                 self = {
                   inherit
                     pkgs
@@ -7852,6 +8506,7 @@ rec {
                     forHost
                     profile
                     ;
+                  inherit (contexts) context;
                   target = makeTarget pkgs.stdenv.hostPlatform;
                   build = buildTimeGraph {
                     inherit
@@ -7860,7 +8515,11 @@ rec {
                       self
                       separateHost
                       ;
-                    mkGraph = toBuildPackages: mkKeyedGraph (if toBuildPackages then depth + 1 else depth);
+                    # `contexts.build` is the context of `pkgs.buildPackages`,
+                    # the package set that `buildTimeGraph` passes.
+                    mkGraph =
+                      toBuildPackages: _pkgs:
+                      if toBuildPackages then mkKeyedGraph (depth + 1) contexts.build else mkKeyedGraph depth contexts;
                   };
                   features =
                     packageId: (if forHost then mergedFeatures.host else mergedFeatures.target).${packageId} or [ ];
@@ -7913,7 +8572,7 @@ rec {
               in
               self;
           in
-          mkKeyedGraph 0 pkgs false;
+          mkKeyedGraph 0 contexts false;
 
         graphs = map keyedGraphForRoot packageIds;
 
@@ -7946,8 +8605,8 @@ rec {
             {
               name = key;
               value = buildCrateDerivation {
-                inherit crateConfigs buildRustCrateForPkgsFunc packageId;
-                inherit (graph) pkgs profile forHost;
+                inherit crateConfigs packageId;
+                inherit (graph) context profile forHost;
                 isTestRoot = graph.withDevDependencies packageId;
                 features = graph.features packageId;
                 enabled = graph.enabled.${packageId};
@@ -8032,10 +8691,17 @@ rec {
       `override` and `overrideDerivation` are dropped: `pkgs.callPackage`, which
       loads `crate-config.nix`, adds them to the attribute set it returns.
     */
+    inherit crateConfigWarning;
+
+    # Prints the deprecation warning of `crateConfig` once.
+    crateConfigWarned = crateConfigWarning == null || lib.warn crateConfigWarning true;
+
     applyCrateConfig =
       attrs:
       let
-        config = if lib.isFunction crateConfig then crateConfig attrs else crateConfig;
+        config = builtins.seq crateConfigWarned (
+          if lib.isFunction crateConfig then crateConfig attrs else crateConfig
+        );
         extra = builtins.removeAttrs config [
           "override"
           "overrideDerivation"
@@ -8102,6 +8768,7 @@ rec {
         forBuildPlatform,
         forTests,
         usesBuildPackages,
+        listsAsArguments ? [ ],
       }:
       attrs:
       if usesCrate2nixConfig then
@@ -8111,6 +8778,7 @@ rec {
             forBuildPlatform
             forTests
             usesBuildPackages
+            listsAsArguments
             ;
         } attrs
       else
@@ -8272,7 +8940,27 @@ rec {
         );
 
     /*
-      Calls `buildRustCrateForPkgsFunc pkgs` for the crate `packageId`.
+      What `buildCrateDerivation` needs of the package set `pkgs` that is the
+      same for all of its crates: `{ pkgs; buildRustCrate; envHooks;
+      fromCargoConfig; }`. The crate graphs compute it once per package set,
+      not once per crate: `buildRustCrateForPkgsFunc pkgs` instantiates
+      crate2nix's `buildRustCrate` anew with each call (`pkgs.buildRustCrate`
+      is only looked up), and the hooks are derivations. That saves a good
+      part of the evaluation time of large crate graphs, and the derivations
+      stay the same.
+    */
+    cratePkgsContext = buildRustCrateForPkgsFunc: pkgs: {
+      inherit pkgs;
+      buildRustCrate = buildRustCrateForPkgsFunc pkgs;
+      # The setup hooks for `nativeBuildInputs` that all crates get.
+      envHooks = [ (cargoEnvHook pkgs) ] ++ dotCargoConfigEnvHooks pkgs;
+      fromCargoConfig = dotCargoConfigCrateAttrs pkgs;
+    };
+
+    /*
+      Calls `buildRustCrateForPkgsFunc pkgs` for the crate `packageId`, as
+      `context.buildRustCrate`, where `context` is the `cratePkgsContext` of
+      `pkgs`.
 
       This is the one place that turns a crate config into a `buildRustCrate`
       call. `builtRustCratesWithFeatures` and `builtRustCratesForRoots` both
@@ -8289,8 +8977,7 @@ rec {
     buildCrateDerivation =
       {
         crateConfigs,
-        buildRustCrateForPkgsFunc,
-        pkgs,
+        context,
         packageId,
         features,
         enabled,
@@ -8300,6 +8987,7 @@ rec {
         isTestRoot,
       }:
       let
+        inherit (context) pkgs;
         crateConfig' = crateConfigs."${packageId}";
         crateConfig = builtins.removeAttrs crateConfig' [
           "resolvedDefaultFeatures"
@@ -8307,6 +8995,11 @@ rec {
           "localCrate"
           # Only for `runTests`, see crateWithTest.
           "libDoctest"
+          # The `[lints]` of Cargo.toml, applied by crate2nixConfig's
+          # `lints = "cargo"` only.
+          "cargoLints"
+          # The integration tests, as `cargo metadata` lists them.
+          "testTargets"
         ];
         dependencies = map (
           dependency:
@@ -8357,13 +9050,11 @@ rec {
         buildsDynamicLibrary = lib.any (crateType: crateType == "cdylib" || crateType == "dylib") (
           crateConfig.type or [ ]
         );
-        extraNativeBuildInputs = [
-          (cargoEnvHook pkgs)
-        ]
-        ++ dotCargoConfigEnvHooks pkgs
-        ++ lib.optional (
-          pkgs.stdenv.hostPlatform.isDarwin && buildsDynamicLibrary
-        ) pkgs.buildPackages.fixDarwinDylibNames;
+        extraNativeBuildInputs =
+          context.envHooks
+          ++ lib.optional (
+            pkgs.stdenv.hostPlatform.isDarwin && buildsDynamicLibrary
+          ) pkgs.buildPackages.fixDarwinDylibNames;
         profileAttrs = crateCargoProfileAttrs {
           inherit
             profile
@@ -8373,77 +9064,97 @@ rec {
             isTestRoot
             ;
         };
-        addNativeBuildInputs =
-          drv:
-          if drv ? override then
-            drv.override (args: {
-              nativeBuildInputs = (args.nativeBuildInputs or [ ]) ++ extraNativeBuildInputs;
-            })
-          else
-            drv;
-        fromCargoConfig = dotCargoConfigCrateAttrs pkgs;
+        inherit (context) fromCargoConfig;
         extraRustcOptsForBuildRs =
           profileAttrs.extraRustcOptsForBuildRs ++ fromCargoConfig.extraRustcOptsForBuildRs;
-      in
-      addNativeBuildInputs (
-        buildRustCrateForPkgsFunc pkgs (
-          applyCrate2nixConfig
-            {
-              inherit packageId;
-              forBuildPlatform = forHost;
-              # Test graphs, and only they, unwind (see `graphCargoProfile`).
-              forTests = profile.unwind or false;
-              usesBuildPackages = forHost && isCrossCompiling;
-            }
-            (
-              applyCrateConfig (
-                cargoEnvVars crateConfig
-                // crateConfig
-                // escapedPackageMetadata crateConfig
-                // {
-                  src =
-                    if localCratesFileset != null && crateConfig' ? localCrate then
-                      filesetLocalCrateSrc {
-                        crateConfig = crateConfig';
-                        inherit packageId features;
-                      }
-                    else
-                      crateConfig.src or (fetchurl rec {
-                        name = "${crateConfig.crateName}-${crateConfig.version}.tar.gz";
-                        # https://www.pietroalbini.org/blog/downloading-crates-io/
-                        # Not rate-limited, CDN URL.
-                        url = "https://static.crates.io/crates/${crateConfig.crateName}/${crateConfig.crateName}-${crateConfig.version}.crate";
-                        sha256 =
-                          assert (lib.assertMsg (crateConfig ? sha256) "Missing sha256 for ${name}");
-                          crateConfig.sha256;
-                      });
-                  # The profile's flags come first, then the rustflags from
-                  # .cargo/config.toml (as cargo passes them after the profile's), so
-                  # that flags of the crate config and of crate overrides that append
-                  # to them win.
-                  extraRustcOpts =
-                    profileAttrs.extraRustcOpts
-                    ++ fromCargoConfig.extraRustcOpts
-                    ++
-                      lib.lists.optional (targetFeatures != [ ])
-                        "-C target-feature=${lib.concatMapStringsSep "," (x: "+${x}") targetFeatures}";
-                  inherit (profileAttrs) release;
-                  inherit
-                    features
-                    dependencies
-                    buildDependencies
-                    crateRenames
-                    ;
+        configArgs = {
+          inherit packageId;
+          forBuildPlatform = forHost;
+          # Test graphs, and only they, unwind (see `graphCargoProfile`).
+          forTests = profile.unwind or false;
+          usesBuildPackages = forHost && isCrossCompiling;
+        };
+        crateAttrs = applyCrateConfig (
+          cargoEnvVars crateConfig
+          // crateConfig
+          // escapedPackageMetadata crateConfig
+          // {
+            src =
+              if localCratesFileset != null && crateConfig' ? localCrate then
+                filesetLocalCrateSrc {
+                  crateConfig = crateConfig';
+                  inherit packageId features;
                 }
-                # Unless the profile leaves it to buildRustCrate.
-                // builtins.intersectAttrs { codegenUnits = null; } profileAttrs
-                # Only if there are any, so that the derivations are the same as
-                # without profile support when profiles don't apply.
-                // lib.optionalAttrs (extraRustcOptsForBuildRs != [ ]) { inherit extraRustcOptsForBuildRs; }
-              )
+              else
+                crateConfig.src or (fetchurl rec {
+                  name = "${crateConfig.crateName}-${crateConfig.version}.tar.gz";
+                  # https://www.pietroalbini.org/blog/downloading-crates-io/
+                  # Not rate-limited, CDN URL.
+                  url = "https://static.crates.io/crates/${crateConfig.crateName}/${crateConfig.crateName}-${crateConfig.version}.crate";
+                  sha256 =
+                    assert (lib.assertMsg (crateConfig ? sha256) "Missing sha256 for ${name}");
+                    crateConfig.sha256;
+                });
+            # The profile's flags come first, then the rustflags from
+            # .cargo/config.toml (as cargo passes them after the profile's), so
+            # that flags of the crate config and of crate overrides that append
+            # to them win.
+            extraRustcOpts =
+              profileAttrs.extraRustcOpts
+              ++ fromCargoConfig.extraRustcOpts
+              ++
+                lib.lists.optional (targetFeatures != [ ])
+                  "-C target-feature=${lib.concatMapStringsSep "," (x: "+${x}") targetFeatures}";
+            inherit (profileAttrs) release;
+            inherit
+              features
+              dependencies
+              buildDependencies
+              crateRenames
+              ;
+          }
+          # Unless the profile leaves it to buildRustCrate.
+          // builtins.intersectAttrs { codegenUnits = null; } profileAttrs
+          # Only if there are any, so that the derivations are the same as
+          # without profile support when profiles don't apply.
+          // lib.optionalAttrs (extraRustcOptsForBuildRs != [ ]) { inherit extraRustcOptsForBuildRs; }
+        );
+        # crate2nixConfig's lists that are arguments of buildRustCrate, passed
+        # as arguments with `extraNativeBuildInputs`, so that crate overrides
+        # (which change the crate's attributes) don't replace them. They come
+        # before other arguments, e.g. those of the `clippy` check.
+        # A proc macro keeps `extraRustcOpts` as an attribute, so that an
+        # `extraRustcOptsForProcMacro` of the crate (or of a crate override)
+        # still replaces it.
+        argumentLists =
+          if usesCrate2nixConfig then
+            removeAttrs (crate2nixConfigResolved.argumentListsFor configArgs) (
+              lib.optional (crateAttrs.procMacro or false) "extraRustcOpts"
             )
+          else
+            { };
+        drv = context.buildRustCrate (
+          applyCrate2nixConfig (
+            configArgs // { listsAsArguments = builtins.attrNames argumentLists; }
+          ) crateAttrs
+        );
+      in
+      if drv ? override then
+        drv.override (
+          args:
+          lib.mapAttrs (name: list: list ++ (args.${name} or [ ])) argumentLists
+          // {
+            nativeBuildInputs =
+              (argumentLists.nativeBuildInputs or [ ])
+              ++ (args.nativeBuildInputs or [ ])
+              ++ extraNativeBuildInputs;
+          }
         )
-      );
+      # A buildRustCrate without `override`: the lists as attributes.
+      else if argumentLists != { } then
+        context.buildRustCrate (applyCrate2nixConfig configArgs crateAttrs)
+      else
+        drv;
 
     # Returns the actual derivations for the given dependencies.
     dependencyDerivations =
