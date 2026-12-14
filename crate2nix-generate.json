@@ -1,4 +1,4 @@
 {
-  "baseConfig": "0.16-workspace",
+  "embedLib": false,
   "crate2nixLibDefault": false
 }
