@@ -291,6 +291,11 @@ rec {
     # settings of crate2nixConfig's `test.run` and then these.
     runTests = internal.memberRunTests packageId;
 
+    # A program that runs the tests of `testBuildOnly` in the crate's
+    # directory in your checkout, e.g. to update snapshots:
+    # `nix run .#…testRunner -- <test args>`.
+    testRunner = internal.memberTestRunner packageId;
+
     # Debug support which might change between releases.
     # File a bug if you depend on any for non-debug work!
     debug = internal.debugCrate { inherit packageId; };
@@ -315,6 +320,9 @@ rec {
       # Runs selected tests of `testBuildOnly`, e.g.
       # `runTests { kinds = [ "integration" ]; targets = [ "api" ]; }`.
       runTests = internal.memberRunTests packageId;
+      # Runs the tests of `testBuildOnly` in the crate's directory in your
+      # checkout, e.g. to update snapshots.
+      testRunner = internal.memberTestRunner packageId;
 
       # Debug support which might change between releases.
       # File a bug if you depend on any for non-debug work!
@@ -6703,6 +6711,13 @@ rec {
       crate2nix's buildRustCrate builds only the test executables of these
       kinds and what they need (its `testKinds`); other builders build all of
       them. `null` builds all of them.
+
+      With `manifestDirInStore` (see `testManifestDirInStore`), the test
+      executables are compiled with `CARGO_MANIFEST_DIR` set to the crate's
+      directory in its source in the store rather than in the build directory,
+      after the build script ran (which sees the build directory, as with
+      cargo): `env!("CARGO_MANIFEST_DIR")` then names a directory that still
+      exists when the tests run in another derivation (see `testRun`).
     */
     crateTestBuild =
       {
@@ -6710,6 +6725,7 @@ rec {
         crateConfig ? { },
         doctests ? false,
         testKinds ? null,
+        manifestDirInStore ? false,
       }:
       let
         passTestKinds = testKinds != null && buildRustCrateSupports "testKinds" testCrate;
@@ -6765,8 +6781,22 @@ rec {
                   [ -z "$bin" ] || crate2nixAddBin "$bin"
                 done <target/test-bins
             '';
+            # The crate's directory in its source: buildRustCrate changes into
+            # `workspace_member`, or finds the directory at build time if it is
+            # `null`.
+            member = old.workspace_member or ".";
+            manifestDir = "${old.src}${lib.optionalString (member != ".") "/${member}"}";
           in
-          {
+          lib.optionalAttrs (manifestDirInStore && member != null) {
+            # After the build script and the crate's own `postConfigure`.
+            postConfigure = (old.postConfigure or "") + ''
+
+              # crate2nix: compile the tests with the crate's directory in the
+              # store, which exists when they run (`env!("CARGO_MANIFEST_DIR")`).
+              export CARGO_MANIFEST_DIR=${lib.escapeShellArg manifestDir}
+            '';
+          }
+          // {
             nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ pkgs.buildPackages.jq ];
             # On a line of its own, also if the crate's postInstall doesn't end
             # with a newline.
@@ -6857,6 +6887,16 @@ rec {
       doc = "doc";
     };
 
+    # The value of a variable of `test.run`'s `env` in the shell.
+    testRunEnvValue =
+      v:
+      if builtins.isBool v then
+        (if v then "1" else "")
+      else if builtins.isInt v then
+        toString v
+      else
+        "${v}";
+
     # `test.run` without settings, see `testRunFor`.
     emptyTestRun = {
       "*" = {
@@ -6873,8 +6913,9 @@ rec {
     /*
       The derivation that runs the test executables of the kinds `testKinds`
       ("lib", "bin", "test", "doc", see selectedTestKinds) of `testCrate`, the
-      crate built in the test graph, with the crate's binaries next to them.
-      Its output is the log.
+      crate built in the test graph, with the crate's binaries next to them,
+      in a writable copy of `testCrate`'s source (e.g. crate2nixConfig's
+      `test.build.src`). Its output is the log.
 
       With crate2nix's buildRustCrate, the binaries are those of the test
       build, built for CARGO_BIN_EXE_<name>, so that running the tests doesn't
@@ -6899,6 +6940,12 @@ rec {
       only: with `run`, the names of the targets to run, whatever `run`
         enables, or `null`.
       extraRun: with `run`, settings (as `run."*"`) after all of `run`'s.
+      manifestDirInStore: without `testBuild`, that of `crateTestBuild`.
+
+      Like `cargo test`, the tests run with `CARGO_MANIFEST_DIR` set to the
+      directory they run in, the writable copy of the source. For insta,
+      `INSTA_WORKSPACE_ROOT` is that directory, too, and `INSTA_UPDATE` is
+      `no`, unless `env` sets them.
     */
     testRun =
       {
@@ -6916,6 +6963,7 @@ rec {
         run ? null,
         only ? null,
         extraRun ? null,
+        manifestDirInStore ? false,
       }:
       let
         # The documentation tests of the library, unless it has
@@ -6943,7 +6991,7 @@ rec {
             testBuild
           else
             crateTestBuild {
-              inherit testCrate crateConfig;
+              inherit testCrate crateConfig manifestDirInStore;
               doctests = runDoctests;
               testKinds = testBuildKinds;
             };
@@ -6990,14 +7038,6 @@ rec {
             ++ lib.optional (name != "*" && kind ? ${name}) kind.${name}
             ++ lib.optional (extraRun != null) extraRun;
             enables = builtins.filter (e: e != null) (map (l: l.enable) levels);
-            envValue =
-              v:
-              if builtins.isBool v then
-                (if v then "1" else "")
-              else if builtins.isInt v then
-                toString v
-              else
-                "${v}";
           in
           {
             enable =
@@ -7007,7 +7047,7 @@ rec {
                 lib.elem jsonKind testKinds
               else
                 lib.last enables;
-            env = lib.mapAttrs (_: envValue) (lib.foldl' (env: l: env // l.env) { } levels);
+            env = lib.mapAttrs (_: testRunEnvValue) (lib.foldl' (env: l: env // l.env) { } levels);
             flags = lib.concatMap (l: l.flags) levels;
             preRun = lib.concatStringsSep "\n" (builtins.filter (s: s != "") (map (l: l.preRun) levels));
             postRun = lib.concatStringsSep "\n" (builtins.filter (s: s != "") (map (l: l.postRun) levels));
@@ -7069,6 +7109,14 @@ rec {
         script = ''
           set -e
           export RUST_BACKTRACE=1
+          # Like cargo test: the crate's directory, where the tests run.
+          export CARGO_MANIFEST_DIR=$PWD
+          # insta: the paths of the test files are relative to the crate's
+          # directory (without it, insta runs `cargo metadata`, which isn't
+          # there), and no new snapshots, as on CI: a mismatch fails with the
+          # diff. `env` of `test.run` and `runTests` override both.
+          export INSTA_WORKSPACE_ROOT=''${INSTA_WORKSPACE_ROOT:-$PWD}
+          export INSTA_UPDATE=''${INSTA_UPDATE:-no}
 
           # The log, also if no test is selected.
           touch $out
@@ -7177,7 +7225,10 @@ rec {
         {
           inherit name;
 
-          inherit (crate) src;
+          # The tests run in the source that they are compiled from: that of
+          # the test graph, e.g. with crate2nixConfig's `test.build.src` (with
+          # fixtures only for the tests). Without it, the same as `crate`'s.
+          src = testCrate.src or crate.src;
 
           inherit testCrateFlags;
 
@@ -7224,6 +7275,7 @@ rec {
       crateConfig: the config of the crate, for its binary targets
       testCrateFlags: list of flags to pass to the test exectuable
       testInputs: list of packages that should be available during test execution
+      manifestDirInStore: see `crateTestBuild`
     */
     crateWithTest =
       {
@@ -7235,6 +7287,7 @@ rec {
         testInputs,
         testPreRun,
         testPostRun,
+        manifestDirInStore ? false,
       }:
       assert builtins.typeOf testKinds == "list";
       assert builtins.typeOf testCrateFlags == "list";
@@ -7252,6 +7305,7 @@ rec {
             testInputs
             testPreRun
             testPostRun
+            manifestDirInStore
             ;
         };
       in
@@ -7818,6 +7872,7 @@ rec {
             testDrv = builtTestRustCrates.crates.${packageId};
             testKinds = selectedTestKinds runTests;
             crateConfig = crates.${packageId} or { };
+            manifestDirInStore = testManifestDirInStore packageId;
             derivation =
               if testKinds != [ ] then
                 crateWithTest {
@@ -7836,12 +7891,13 @@ rec {
                     testInputs
                     testPreRun
                     testPostRun
+                    manifestDirInStore
                     ;
                 }
               else if buildTests then
                 crateTestBuild {
                   testCrate = testDrv;
-                  inherit crateConfig;
+                  inherit crateConfig manifestDirInStore;
                 }
               else
                 drv;
@@ -7875,6 +7931,9 @@ rec {
       * `clippy`: the member compiled once more with `clippy-driver`, with its
         lints uncapped and `checks.clippy.args`; needs crate2nix's
         buildRustCrate.
+      * `clippyTests`, with `clippy` and `checks.clippy.tests`: the same for
+        its test targets, in the test graph, as the test build of `tests`
+        compiles them.
 
       Never part of the member's `build`. Checks that run executables of the
       host platform are left out if the build platform can't run them. None
@@ -7882,8 +7941,38 @@ rec {
     */
     memberChecks = packageId: (memberTesting packageId).checks;
 
+    /*
+      Whether the test build of the crate `packageId` is compiled with
+      `CARGO_MANIFEST_DIR` in the store (see `crateTestBuild`): for local
+      crates, unless crate2nixConfig's `test.manifestDirInStore` is `false`.
+      Not for other crates, whose source in the store may be an archive. A
+      crate2nix library without the option (see `interfaceVersion`) counts
+      as `true`.
+    */
+    testManifestDirInStore =
+      packageId:
+      (crates.${packageId} or { }) ? localCrate
+      && (
+        !usesCrate2nixConfig || (crate2nixConfigResolved.testManifestDirInStoreFor or (_: true)) packageId
+      );
+
     # `memberTesting packageId`'s `runTests`.
     memberRunTests = packageId: (memberTesting packageId).runTests;
+
+    /*
+      A program (`nix run`) that runs the test executables (lib, bins,
+      integration) of the test build of the workspace member `packageId`
+      outside of Nix, in the crate's directory in the user's checkout, e.g. to
+      write snapshots there: with `CARGO_MANIFEST_DIR` set to that directory,
+      `INSTA_WORKSPACE_ROOT` to it unless set, crate2nixConfig's `test.run`
+      `inputs` and `test.run."*".env` (unless set). Its arguments go to each
+      test executable; all run, also after a failure.
+
+      The checkout is the first directory from `$PWD` upwards that has
+      `Cargo.lock` and the crate at its path relative to `Cargo.nix`
+      (`localCrate.relativePath`), or `CRATE2NIX_WORKSPACE_ROOT`.
+    */
+    memberTestRunner = packageId: (memberTesting packageId).testRunner;
 
     /*
       The testing attributes of the workspace member `packageId`, sharing one
@@ -7926,6 +8015,7 @@ rec {
           crateTestBuild {
             inherit testCrate crateConfig;
             doctests = doctests && (crateConfig.libDoctest or true);
+            manifestDirInStore = testManifestDirInStore packageId;
           };
         # One test build for both `tests` and `doc`, with doctests, so that
         # the test executables compile once.
@@ -8015,12 +8105,17 @@ rec {
               };
             };
         # The member compiled once more with clippy-driver, in the graph of
-        # `build`: the dependencies are those of `build`.
-        clippy =
+        # `build` (`runTests = false`): the dependencies are those of `build`;
+        # or in the graph of the tests (`runTests = true`): with the member's
+        # dev-dependencies, as `testCrate`. For `build`'s graph, like `cargo
+        # clippy`, without code generation (`checkOnly`), if the builder
+        # supports it.
+        clippyIn =
+          runTests:
           let
-            graph = graphWith false;
-            # The same profile as `build`: an opt-level of its own would change
-            # `cfg(debug_assertions)`.
+            graph = graphWith runTests;
+            # The same profile as `build` (or as the tests): an opt-level of
+            # its own would change `cfg(debug_assertions)`.
             buildRustCrate =
               args:
               let
@@ -8045,9 +8140,15 @@ rec {
               # Without `override`, not crate2nix's buildRustCrate: the check
               # fails with `requireBuildRustCrateFeature`.
               if d ? override then
-                d.override (a: {
-                  extraRustcOpts = (a.extraRustcOpts or [ ]) ++ flags;
-                })
+                d.override (
+                  a:
+                  {
+                    extraRustcOpts = (a.extraRustcOpts or [ ]) ++ flags;
+                  }
+                  // lib.optionalAttrs (!runTests && buildRustCrateSupports "checkOnly" d) {
+                    checkOnly = true;
+                  }
+                )
               else
                 d;
             drv = buildCrateInGraph {
@@ -8057,12 +8158,170 @@ rec {
                 };
               };
               inherit packageId;
-              withDevDependencies = false;
+              withDevDependencies = runTests;
             };
           in
-          (requireBuildRustCrateFeature "the `clippy` check" "clippy" drv).overrideAttrs (old: {
-            name = "${old.name}-clippy";
-          });
+          drv;
+        clippy =
+          let
+            drv = clippyIn false;
+          in
+          (requireBuildRustCrateFeature "the `clippy` check" "clippy" drv).overrideAttrs (
+            old:
+            {
+              name = "${old.name}-clippy";
+            }
+            # With `checkOnly`, there are no libraries or executables (only
+            # their metadata, and empty placeholders for the executables in
+            # target/bin) and no `lib` output: hooks that use them, e.g. a
+            # `postInstall` with `wrapProgram $out/bin/<name>`, would fail the
+            # check. They run after compilation and can't change what clippy
+            # reports. The hooks before compilation stay (they can, e.g. with
+            # environment variables or generated sources).
+            // lib.optionalAttrs (buildRustCrateSupports "checkOnly" drv) {
+              postBuild = "";
+              preInstall = "";
+              postInstall = "";
+              preFixup = "";
+              postFixup = "";
+            }
+          );
+        # Like `cargo clippy --tests`: the library and the binaries compiled
+        # as tests and the integration tests, as the test build of `tests`
+        # compiles them (`crateTestBuild`), with clippy-driver. `clippy`
+        # covers the library and the binaries themselves.
+        clippyTests =
+          (crateTestBuild {
+            testCrate = requireBuildRustCrateFeature "the `clippyTests` check" "clippy" (clippyIn true);
+            inherit crateConfig;
+          }).overrideAttrs
+            (old: {
+              name = "${old.name}-clippy";
+            });
+        clippyEnabled = enabled.clippy.enable or false;
+        # See `memberTestRunner`.
+        testRunner =
+          let
+            name = "${crate.crateName}-test-runner";
+            # null for a crate outside of the directory of Cargo.nix.
+            relativePath = crateConfig.localCrate.relativePath or null;
+            # Why there is no runner, or null. Not an evaluation error, so that
+            # e.g. `nix-build -A rootCrate` still works, but a program that
+            # fails with it.
+            problem =
+              if relativePath == null then
+                "${crate.crateName} is not in the directory of Cargo.nix (`localCratesSrc`), so the runner can't find it in the checkout"
+              else if !canRun then
+                "${crate.crateName} is built for ${stdenv.hostPlatform.config}, whose test executables can't run on ${stdenv.buildPlatform.config}"
+              else
+                null;
+            drv = testBuilds.tests;
+            # As in `testRun`.
+            binaries = if buildRustCrateSupports "testKinds" testCrate then drv else crate;
+            kinds = [
+              "lib"
+              "bins"
+              "integration"
+            ];
+            inputs =
+              configRun."*".inputs
+              ++ lib.concatMap (
+                kind: lib.concatMap (s: s.inputs or [ ]) (builtins.attrValues (configRun.${kind} or { }))
+              ) kinds;
+            env = lib.mapAttrs (_: testRunEnvValue) configRun."*".env;
+          in
+          if problem != null then
+            # On the build platform, also when cross-compiling.
+            pkgs.buildPackages.writeShellScriptBin name ''
+              echo ${lib.escapeShellArg "${name}: ${problem}"} >&2
+              exit 1
+            ''
+          else
+            pkgs.writeShellApplication {
+              inherit name;
+              runtimeInputs = [
+                pkgs.jq
+                pkgs.coreutils
+                pkgs.gawk
+              ]
+              ++ inputs;
+              text = ''
+                # The crate's directory in the checkout: the directory of
+                # Cargo.nix (with Cargo.lock) is CRATE2NIX_WORKSPACE_ROOT or
+                # the first one from $PWD upwards with the crate at its path,
+                # i.e. with its name in `[package]` (not e.g. a nested
+                # workspace for fuzzing).
+                relativePath=${lib.escapeShellArg relativePath}
+                packageName=${lib.escapeShellArg crate.crateName}
+                nameIn() {
+                  awk -F '"' '
+                    /^[[:space:]]*\[/ { p = ($0 ~ /^[[:space:]]*\[package\][[:space:]]*(#.*)?$/) }
+                    p && /^[[:space:]]*name[[:space:]]*=/ { print $2; exit }
+                  ' "$1"
+                }
+                root=''${CRATE2NIX_WORKSPACE_ROOT:-}
+                if [ -z "$root" ]; then
+                  dir=$PWD
+                  while :; do
+                    if [ -e "$dir/Cargo.lock" ] && [ -e "$dir$relativePath/Cargo.toml" ] \
+                      && [ "$(nameIn "$dir$relativePath/Cargo.toml")" = "$packageName" ]; then
+                      root=$dir
+                      break
+                    fi
+                    [ "$dir" != / ] || break
+                    dir=$(dirname "$dir")
+                  done
+                fi
+                if [ -z "$root" ] || [ ! -e "$root$relativePath/Cargo.toml" ]; then
+                  echo "${name}: can't find the crate $packageName at .$relativePath" >&2
+                  echo "  in a directory with Cargo.lock from $PWD upwards;" >&2
+                  echo "  run it in the checkout or set CRATE2NIX_WORKSPACE_ROOT." >&2
+                  exit 1
+                fi
+                crateDir=$(cd "$root$relativePath" && pwd)
+
+                # Like cargo test, which runs the tests in the crate's
+                # directory. The paths of the sources (`file!()`) are relative
+                # to it, so it is insta's workspace root, too.
+                export CARGO_MANIFEST_DIR=$crateDir
+                export INSTA_WORKSPACE_ROOT=''${INSTA_WORKSPACE_ROOT:-$crateDir}
+                export RUST_BACKTRACE=''${RUST_BACKTRACE:-1}
+                # crate2nixConfig's `test.run."*".env`, unless set.
+                ${lib.concatStrings (
+                  lib.mapAttrsToList (n: v: ''
+                    if [ -z "''${${n}+set}" ]; then export ${n}=${lib.escapeShellArg v}; fi
+                  '') env
+                )}
+                # Copies of the executables, so that `std::env::current_exe()`
+                # doesn't point into the store, next to the crate's binaries,
+                # outside of the checkout.
+                work=$(mktemp -d)
+                trap 'rm -rf "$work"' EXIT
+                for i in ${binaries}/bin/*; do
+                  [ -e "$i" ] || continue
+                  cp -r "$i" "$work"
+                done
+
+                cd "$crateDir"
+                status=0
+                # In cargo's order: the library, the binaries, the
+                # integration tests.
+                for file in $(jq -r '
+                  {"lib": 0, "bin": 1, "test": 2} as $order
+                  | to_entries
+                  | map(select($order[.value.kind] != null))
+                  | sort_by($order[.value.kind], .value.name // .key)
+                  | .[].key' ${drv}/tests.json); do
+                  cp ${drv}/tests/"$file" "$work/$file"
+                  chmod +w "$work/$file"
+                  echo "${name}: $file" >&2
+                  # All of them, also after a failure, e.g. to write all
+                  # snapshots.
+                  "$work/$file" "$@" || status=$?
+                done
+                exit "$status"
+              '';
+            };
       in
       {
         checks =
@@ -8072,8 +8331,13 @@ rec {
             }
             // lib.optionalAttrs doc { doctests = check "doctests" [ "doc" ]; }
           )
-          // lib.optionalAttrs (enabled.clippy.enable or false) { inherit clippy; };
-        inherit runTests;
+          // lib.optionalAttrs clippyEnabled { inherit clippy; }
+          # `tests` is absent in the settings of the crate2nixConfig library of
+          # an older crate2nix.
+          // lib.optionalAttrs (clippyEnabled && (enabled.clippy.tests or false)) {
+            inherit clippyTests;
+          };
+        inherit runTests testRunner;
       };
 
     /*
@@ -8228,30 +8492,35 @@ rec {
           && cargoProfile == defaultCargoProfile
           && applyProfile == cargoProfilesApplyByDefault;
         shared = if runTests then workspaceBuiltRustCrates.test else workspaceBuiltRustCrates.build;
+        # No crate of the graph has its dev-dependencies: a crate that depends
+        # back on the tested member, such as a dev-dependency, gets the member
+        # without them, as with cargo.
+        graph =
+          if usesWorkspaceBuiltRustCrates then
+            shared
+          else
+            builtRustCratesGraph {
+              inherit crateConfigs buildRustCrateForPkgsFunc makeTarget;
+              mergedFeatures = rootMergedFeatures args;
+              withDevDependencies = _: false;
+              profile = graphCargoProfile {
+                name = cargoProfile;
+                inherit runTests;
+                apply = applyProfile;
+              };
+            };
       in
-      if usesWorkspaceBuiltRustCrates && !runTests then
-        shared
-      else if usesWorkspaceBuiltRustCrates then
+      if !runTests then
+        graph
+      else
         # Only the tested member gets its dev-dependencies.
-        shared
+        graph
         // {
-          crates = shared.crates // {
+          crates = graph.crates // {
             ${packageId} = buildCrateInGraph {
-              graph = shared;
-              inherit packageId;
+              inherit graph crateConfigs packageId;
               withDevDependencies = true;
             };
-          };
-        }
-      else
-        builtRustCratesGraph {
-          inherit crateConfigs buildRustCrateForPkgsFunc makeTarget;
-          mergedFeatures = rootMergedFeatures args;
-          withDevDependencies = crateId: runTests && crateId == packageId;
-          profile = graphCargoProfile {
-            name = cargoProfile;
-            inherit runTests;
-            apply = applyProfile;
           };
         };
 
@@ -8265,9 +8534,7 @@ rec {
       In the `test` graph no crate has its dev-dependencies;
       `builtRustCratesWithFeatures` adds the tested member with them. A crate
       that depends back on the tested member, such as a dev-dependency, gets the
-      member without its dev-dependencies, as with cargo. Without sharing
-      ("package", or other features or overrides), such a cycle still recurses
-      infinitely.
+      member without its dev-dependencies, as with cargo.
     */
     workspaceBuiltRustCrates =
       let
@@ -8523,37 +8790,36 @@ rec {
                   };
                   features =
                     packageId: (if forHost then mergedFeatures.host else mergedFeatures.target).${packageId} or [ ];
-                  withDevDependencies = packageId: !forHost && runTests && packageId == rootPackageId;
-                  enabled = lib.mapAttrs (
-                    packageId: _:
+                  # The enabled dependencies of `packageId`, with its
+                  # dev-dependencies if `withDevDependencies`.
+                  enabledFor =
+                    withDevDependencies: packageId:
                     enabledCrateDependencies {
-                      inherit crateConfigs packageId;
+                      inherit crateConfigs packageId withDevDependencies;
                       graph = self;
                       features = self.features packageId;
-                      withDevDependencies = self.withDevDependencies packageId;
-                    }
-                  ) crateConfigs;
-                  # The enabled dependencies of a crate as `{ graph; packageId; }`,
-                  # routed to graphs as in `buildCrateDerivation`.
-                  edges =
-                    packageId:
-                    let
-                      enabled = self.enabled.${packageId};
-                    in
-                    {
-                      dependencies = map (dependency: {
-                        graph = if isProcMacroDependency crateConfigs dependency then self.build else self;
-                        inherit (dependency) packageId;
-                      }) enabled.dependencies;
-                      buildDependencies = map (dependency: {
-                        graph = self.build;
-                        inherit (dependency) packageId;
-                      }) enabled.buildDependencies;
                     };
-                  keys = lib.mapAttrs (
-                    packageId: _:
+                  # No crate of the graph has its dev-dependencies: a crate
+                  # that depends back on the tested root, such as a
+                  # dev-dependency, gets the root without them, as with cargo.
+                  # The tested root with them is `node true rootPackageId`.
+                  enabled = lib.mapAttrs (packageId: _: self.enabledFor false packageId) crateConfigs;
+                  # The enabled dependencies `enabled` of a crate as
+                  # `{ graph; packageId; }`, routed to graphs as in
+                  # `buildCrateDerivation`.
+                  edgesOf = enabled: {
+                    dependencies = map (dependency: {
+                      graph = if isProcMacroDependency crateConfigs dependency then self.build else self;
+                      inherit (dependency) packageId;
+                    }) enabled.dependencies;
+                    buildDependencies = map (dependency: {
+                      graph = self.build;
+                      inherit (dependency) packageId;
+                    }) enabled.buildDependencies;
+                  };
+                  keyOf =
+                    withDevDependencies: packageId: edges:
                     let
-                      edges = self.edges packageId;
                       keysOf = map ({ graph, packageId }: graph.keys.${packageId});
                     in
                     builtins.hashString "sha256" (
@@ -8562,12 +8828,33 @@ rec {
                         (forHost && separateHost)
                         packageId
                         (self.features packageId)
-                        (self.withDevDependencies packageId)
+                        withDevDependencies
                         (keysOf edges.dependencies)
                         (keysOf edges.buildDependencies)
                       ]
-                    )
+                    );
+                  keys = lib.mapAttrs (
+                    packageId: _: self.keyOf false packageId (self.edgesOf self.enabled.${packageId})
                   ) crateConfigs;
+                  # The crate `packageId`, with its dev-dependencies if
+                  # `withDevDependencies`, as `{ key; graph; packageId;
+                  # withDevDependencies; enabled; edges; }`.
+                  node =
+                    withDevDependencies: packageId:
+                    let
+                      enabled = if withDevDependencies then self.enabledFor true packageId else self.enabled.${packageId};
+                      edges = self.edgesOf enabled;
+                    in
+                    {
+                      key = if withDevDependencies then self.keyOf true packageId edges else self.keys.${packageId};
+                      graph = self;
+                      inherit
+                        packageId
+                        withDevDependencies
+                        enabled
+                        edges
+                        ;
+                    };
                 };
               in
               self;
@@ -8575,22 +8862,17 @@ rec {
           mkKeyedGraph 0 contexts false;
 
         graphs = map keyedGraphForRoot packageIds;
+        # The root crate of `graph`, with its dev-dependencies if `runTests`.
+        rootNode = graph: graph.node runTests graph.rootPackageId;
 
-        closureItem = graph: packageId: {
-          key = graph.keys.${packageId};
-          inherit graph packageId;
-        };
         # One item per distinct key, reached from any root. `graph` is the
         # graph of the first root that reached it; every root reaching the key
         # instantiates the same derivation.
         closure = builtins.genericClosure {
-          startSet = map (graph: closureItem graph graph.rootPackageId) graphs;
+          startSet = map rootNode graphs;
           operator =
-            { graph, packageId, ... }:
-            let
-              edges = graph.edges packageId;
-            in
-            map ({ graph, packageId }: closureItem graph packageId) (
+            { edges, ... }:
+            map ({ graph, packageId }: graph.node false packageId) (
               edges.dependencies ++ edges.buildDependencies
             );
         };
@@ -8601,15 +8883,17 @@ rec {
               key,
               graph,
               packageId,
+              withDevDependencies,
+              enabled,
+              ...
             }:
             {
               name = key;
               value = buildCrateDerivation {
-                inherit crateConfigs packageId;
+                inherit crateConfigs packageId enabled;
                 inherit (graph) context profile forHost;
-                isTestRoot = graph.withDevDependencies packageId;
+                isTestRoot = withDevDependencies;
                 features = graph.features packageId;
-                enabled = graph.enabled.${packageId};
                 dependencyDerivation =
                   forBuild: dependency:
                   derivationsByKey.${(if forBuild then graph.build else graph).keys.${dependency.packageId}};
@@ -8621,7 +8905,7 @@ rec {
       builtins.listToAttrs (
         map (graph: {
           name = graph.rootPackageId;
-          value = derivationsByKey.${graph.keys.${graph.rootPackageId}};
+          value = derivationsByKey.${(rootNode graph).key};
         }) graphs
       );
 
