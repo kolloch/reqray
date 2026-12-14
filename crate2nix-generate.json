@@ -1,4 +1,3 @@
 {
-  "embedLib": false,
-  "crate2nixLibDefault": false
+  "embedLib": true
 }
