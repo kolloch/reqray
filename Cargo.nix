@@ -59,328 +59,134 @@ let
     let
       loaded = crate2nixLib.cargoNixLib or { };
     in
-    if (loaded.interfaceVersion or null) == 1 then
+    if (loaded.interfaceVersion or null) == 2 then
       loaded
     else
-      throw "crate2nix: this Cargo.nix needs crate2nix's library (`crate2nixLib.cargoNixLib`) with interface version 1, `crate2nixLib` has ${
+      throw "crate2nix: this Cargo.nix needs crate2nix's library (`crate2nixLib.cargoNixLib`) with interface version 2, `crate2nixLib` has ${
         toString (loaded.interfaceVersion or "none")
       }: pass the library of a compatible crate2nix, or generate this file again with the crate2nix whose library you pass.";
 
-  crate2nixConfigLib = cargoNixLib.crate2nixConfigLib { inherit lib; };
+  # The attributes of this file, see `cargoNix` in crate2nix's library
+  # (cargo-nix.nix):
+  #
+  # * "public" attributes that we attempt to keep stable with new versions of
+  #   crate2nix: `rootCrate` (if there is a root crate), `workspaceMembers`,
+  #   `checks`, `allWorkspaceMembersChecks`, `allWorkspaceMembers`,
+  #   `registries` (with alternative registries), `defaultLocalCratesFileset`,
+  #   `crate2nixConfig`, `crate2nixConfigCrates`, `crate2nixConfigLayers`.
+  # * `rootCrate` and each of `workspaceMembers.<name>` have: `packageId`,
+  #   `build` (override the features with
+  #   `build.override { features = [ "default" "feature1" ... ]; }`),
+  #   `testBuildOnly` (the test executables, not run, overridable like
+  #   `build`), `checks` (those that crate2nixConfig enables, e.g.
+  #   `checks.tests`), `runTests` (runs selected tests of `testBuildOnly`,
+  #   e.g. `runTests { kinds = [ "integration" ]; targets = [ "api" ]; }`),
+  #   `testRunner` (runs the tests in the crate's directory in your
+  #   checkout, e.g. to update snapshots) and `debug` (debug support which
+  #   might change between releases).
+  # * `internal`: "private" attributes that may change in every new version
+  #   of crate2nix.
+  cargoNix = cargoNixLib.cargoNix {
+    inherit cargoNixArgs;
+    args = {
+      inherit
+        pkgs
+        fetchurl
+        lib
+        stdenv
+        buildRustCrateForPkgs
+        defaultCrateOverrides
+        rootFeatures
+        strictDeprecation
+        targetFeatures
+        extraTargetFlags
+        release
+        crate2nixConfig
+        crate2nixConfigFile
+        ;
+    };
 
-  # The modules of `crate2nixConfig` of users: the file's, then the
-  # argument's.
-  crate2nixConfigUserModules =
-    lib.optional (
-      crate2nixConfigFile != null
-      && (
-        builtins.pathExists crate2nixConfigFile
-        # A missing default file is fine, a passed one isn't.
-        || (
-          cargoNixArgs ? crate2nixConfigFile
-          && throw "crate2nix: crate2nixConfigFile ${toString crate2nixConfigFile} does not exist."
-        )
-      )
-    ) crate2nixConfigFile
-    ++ builtins.filter (module: module != { }) (lib.toList crate2nixConfig);
+    # The local crates are next to this file.
+    localCratesSrc = path: ./. + path;
 
-  # Whether there are such modules. Without, nothing is evaluated.
-  crate2nixConfigUsed = crate2nixConfigUserModules != [ ];
-
-  # The values of the options for settings of the whole build
-  # (`crate2nixConfigLib.argumentOptions`) without modules, and their
-  # defaults with modules: the arguments of this file that are options, and
-  # the defaults of the others.
-  crate2nixConfigArguments = {
-    inherit
-      rootFeatures
-      targetFeatures
-      extraTargetFlags
-      buildRustCrateForPkgs
-      defaultCrateOverrides
-      ;
-    # How the features of dependencies are unified between workspace
-    # members, see the `featureUnification` option.
-    featureUnification = "package";
     # Cargo's feature resolver version, read from Cargo.toml (`resolver`,
     # else implied by the edition).
     resolverVersion = "3";
-    cargoProfile = null;
-    cargoProfiles = { };
-    applyCargoProfiles = null;
-    cargoProfileDefaults = false;
-    dotCargoConfig = null;
-    # The local crates are next to this file.
-    localCratesSrc = path: ./. + path;
-    localCratesFileset = null;
-  };
 
-  # The modules, and the arguments as definitions: passed arguments beat
-  # the modules, the modules beat the defaults. nixpkgs' crate overrides of
-  # `pkgs`, which `callPackage` always passes, count as not passed. The
-  # deprecated `release` decides the profile if `cargoProfile` is null:
-  # passed, it beats the modules' `cargoProfile`.
-  crate2nixConfigModules = crate2nixConfigUserModules ++ [
-    (crate2nixConfigLib.argumentsModule {
-      values = crate2nixConfigArguments;
-      passed = builtins.mapAttrs (name: value: cargoNixArgs ? ${name}) crate2nixConfigArguments // {
-        cargoProfile = cargoNixArgs ? release;
-        defaultCrateOverrides =
-          cargoNixArgs ? defaultCrateOverrides
-          && !(crate2nixConfigLib.isNixpkgsDefaultCrateOverrides pkgs defaultCrateOverrides);
+    rootPackageId = "reqray";
+
+    # The workspace members, by name.
+    workspaceMembers = {
+      "reqray" = "reqray";
+    };
+
+    # The feature options `cargo metadata` resolved the features of this file
+    # with (`resolvedDefaultFeatures`), from the options of `crate2nix
+    # generate`; the features that featureUnification = "metadata" builds.
+    cargoMetadataFeatureOptions = [ "--all-features" ];
+
+    # The cargo profiles of the workspace with the settings of the
+    # `[profile.*]` sections of the root Cargo.toml, `inherits` resolved.
+    # Cargo's built-in defaults are added with `cargoProfileDefaults`.
+    profilesFromCargoToml = {
+      bench = {
+        codegen-units = 16;
+        debug = false;
+        debug-assertions = false;
+        inherits = "release";
+        lto = false;
+        opt-level = 3;
+        overflow-checks = true;
+        strip = "none";
       };
-    })
-  ];
-
-  # The evaluated modules for the package set of the target.
-  crate2nixConfigTargetEvaluation = crate2nixConfigLib.evaluate {
-    modules = crate2nixConfigModules;
-    inherit pkgs;
-  };
-
-  # The values of the arguments that are options: from the config, if there
-  # are modules.
-  crate2nixConfigArgumentValues =
-    if crate2nixConfigUsed then
-      crate2nixConfigLib.argumentValues crate2nixConfigTargetEvaluation.config
-    else
-      crate2nixConfigArguments;
-in
-let
-  inherit (crate2nixConfigArgumentValues)
-    rootFeatures
-    featureUnification
-    resolverVersion
-    cargoProfile
-    cargoProfiles
-    applyCargoProfiles
-    cargoProfileDefaults
-    targetFeatures
-    extraTargetFlags
-    dotCargoConfig
-    localCratesSrc
-    localCratesFileset
-    buildRustCrateForPkgs
-    defaultCrateOverrides
-    ;
-
-  # The functions of crate2nix's library for the data of this file
-  # (`internal`).
-  internalLibrary =
-    internal:
-    cargoNixLib.cargoNixInternal (
-      {
-        inherit
-          pkgs
-          fetchurl
-          lib
-          stdenv
-          buildRustCrateForPkgs
-          defaultCrateOverrides
-          strictDeprecation
-          rootFeatures
-          featureUnification
-          targetFeatures
-          extraTargetFlags
-          release
-          cargoProfile
-          cargoProfiles
-          applyCargoProfiles
-          cargoProfileDefaults
-          resolverVersion
-          localCratesFileset
-          dotCargoConfig
-          crate2nixConfigModules
-          crate2nixConfigUsed
-          crate2nixConfigTargetEvaluation
-          crate2nixConfigLib
-          ;
-        inherit (internal)
-          crates
-          workspaceMemberIds
-          profilesFromCargoToml
-          dotCargoConfigDirs
-          dotCargoConfigLib
-          ;
-        buildRustCrate = null;
-      }
-      # Only where it's used: a library without the argument (and without
-      # featureUnification = "metadata") still takes this file otherwise.
-      // lib.optionalAttrs (featureUnification == "metadata") {
-        inherit (internal) cargoMetadataFeatureOptions;
-      }
-    );
-in
-rec {
-  #
-  # "public" attributes that we attempt to keep stable with new versions of crate2nix.
-  #
-
-  rootCrate = rec {
-    packageId = "reqray";
-
-    # Use this attribute to refer to the derivation building your root crate package.
-    # You can override the features with rootCrate.build.override { features = [ "default" "feature1" ... ]; }.
-    build = internal.buildRustCrateWithFeatures {
-      inherit packageId;
-    };
-
-    # The test executables of your root crate, built with its dev-dependencies
-    # but not run, in tests/, and tests.json with their targets.
-    # Overridable like `build`.
-    testBuildOnly = internal.buildRustCrateWithFeatures {
-      inherit packageId;
-      buildTests = true;
-    };
-
-    # The checks that crate2nixConfig enables (`checks.<name>.enable`), e.g.
-    # `checks.tests`: derivations of their own, never part of `build`.
-    checks = internal.memberChecks packageId;
-
-    # A derivation that runs selected tests of `testBuildOnly` with the default
-    # runner: `runTests { kinds ? [ "lib" "bins" "integration" ]; targets ?
-    # null; inputs; env; flags; preRun; postRun; name; }`, with the
-    # settings of crate2nixConfig's `test.run` and then these.
-    runTests = internal.memberRunTests packageId;
-
-    # A program that runs the tests of `testBuildOnly` in the crate's
-    # directory in your checkout, e.g. to update snapshots:
-    # `nix run .#…testRunner -- <test args>`.
-    testRunner = internal.memberTestRunner packageId;
-
-    # Debug support which might change between releases.
-    # File a bug if you depend on any for non-debug work!
-    debug = internal.debugCrate { inherit packageId; };
-  };
-
-  # Refer your crate build derivation by name here.
-  # You can override the features with
-  # workspaceMembers."${crateName}".build.override { features = [ "default" "feature1" ... ]; }.
-  workspaceMembers = {
-    "reqray" = rec {
-      packageId = "reqray";
-      build = internal.buildRustCrateWithFeatures {
-        packageId = "reqray";
+      dev = {
+        debug = "line-tables-only";
+        package = {
+          "*" = {
+            debug = false;
+          };
+        };
       };
-      # The test executables, not run. Overridable like `build`.
-      testBuildOnly = internal.buildRustCrateWithFeatures {
-        packageId = "reqray";
-        buildTests = true;
+      release = {
+        codegen-units = 16;
+        debug = false;
+        debug-assertions = false;
+        lto = false;
+        opt-level = 3;
+        overflow-checks = true;
+        strip = "none";
       };
-      # The checks that crate2nixConfig enables, e.g. `checks.tests`.
-      checks = internal.memberChecks packageId;
-      # Runs selected tests of `testBuildOnly`, e.g.
-      # `runTests { kinds = [ "integration" ]; targets = [ "api" ]; }`.
-      runTests = internal.memberRunTests packageId;
-      # Runs the tests of `testBuildOnly` in the crate's directory in your
-      # checkout, e.g. to update snapshots.
-      testRunner = internal.memberTestRunner packageId;
-
-      # Debug support which might change between releases.
-      # File a bug if you depend on any for non-debug work!
-      debug = internal.debugCrate { inherit packageId; };
-    };
-  };
-
-  # The checks of all workspace members, for a flake's `checks`:
-  # `"<member>-<check>"`, e.g. `my_server-tests`. Which checks exist is
-  # decided by crate2nixConfig (`checks.<name>.enable`); none without it.
-  checks = internal.flatChecks workspaceMembers;
-
-  # The checks of all workspace members in one derivation that links them,
-  # e.g. `nix build -f Cargo.nix allWorkspaceMembersChecks`.
-  #
-  # `allWorkspaceMembersChecks.checks` are the same derivations as `checks`,
-  # by the same names, but all members share the derivations of the crates
-  # they have in common, also between the builds and the tests of a member
-  # (`internal.sharedMemberChecks`). That makes evaluating all checks much
-  # cheaper with featureUnification = "package", e.g. for `nix flake check`
-  # with `checks = cargoNix.allWorkspaceMembersChecks.checks;`, but
-  # evaluating any one of them evaluates the crate graphs of all members:
-  # to build a single check, `checks` is faster.
-  allWorkspaceMembersChecks =
-    let
-      checks = internal.sharedMemberChecks (builtins.mapAttrs (_: m: m.packageId) workspaceMembers);
-    in
-    pkgs.linkFarm "all-workspace-members-checks" checks // { inherit checks; };
-
-  # A derivation that joins the outputs of all workspace members together.
-  #
-  # `allWorkspaceMembers.members."${crateName}"` is the derivation of a single
-  # member, identical to workspaceMembers."${crateName}".build. All members
-  # share the derivations of the crates they have in common, which makes
-  # evaluating many members much cheaper than evaluating each `.build`:
-  #
-  # * With featureUnification = "workspace", all members' builds share one
-  #   lazily memoized crate table anyway (`internal.workspaceBuiltRustCrates`).
-  # * Otherwise `internal.builtRustCratesForRoots` resolves the features of
-  #   all members and instantiates each distinct crate once; evaluating any
-  #   one member then resolves the dependency graphs of all of them.
-  #
-  # Members use `rootFeatures`; there is no per-member `.override`.
-  allWorkspaceMembers =
-    let
-      members =
-        let
-          builtByPackageId =
-            if featureUnification != "package" then
-              internal.workspaceBuiltRustCrates.build.crates
-            else
-              internal.builtRustCratesForRoots {
-                packageIds = builtins.map (m: m.packageId) (builtins.attrValues workspaceMembers);
-                features = rootFeatures;
-                buildRustCrateForPkgsFunc = internal.buildRustCrateForPkgsWithOverrides defaultCrateOverrides;
-                runTests = false;
-              };
-        in
-        builtins.mapAttrs (_: m: builtByPackageId.${m.packageId}) workspaceMembers;
-    in
-    pkgs.symlinkJoin {
-      name = "all-workspace-members";
-      paths = builtins.attrValues members;
-      passthru = { inherit members; };
+      test = {
+        debug = "line-tables-only";
+        inherits = "dev";
+        package = {
+          "*" = {
+            debug = false;
+          };
+        };
+      };
     };
 
-  # The files of a local crate that are part of its source by default, as a
-  # `lib.fileset`. Takes the same argument as `localCratesFileset`, e.g. to
-  # extend it:
-  #
-  #   localCratesFileset = crate: lib.fileset.difference
-  #     (cargoNix.defaultLocalCratesFileset crate)
-  #     (lib.fileset.fileFilter (file: file.hasExt "md") crate.src);
-  inherit (internal) defaultLocalCratesFileset;
+    # The directories whose `.cargo/config.toml` is read with
+    # `dotCargoConfig = true`, innermost first: the workspace root and its
+    # parents, as far as they are in the same source.
+    dotCargoConfigDirs = [
+      ./.
+      ../.
+      ../..
+    ];
 
-  # The evaluated `crate2nixConfig`, for inspection, e.g.
-  # `nix eval -f Cargo.nix crate2nixConfig.crates --apply builtins.attrNames`.
-  crate2nixConfig = internal.crate2nixConfigResolved.config;
-
-  # The settings of `crate2nixConfig` for each crate, merged from the layers
-  # that apply to it, by `"<name>@<version>"` and variant (`normal`,
-  # `buildPlatform`, `tests`, `buildPlatformTests`), e.g.
-  # `nix eval -f Cargo.nix 'crate2nixConfigCrates."serde@1.0.228".normal'`.
-  crate2nixConfigCrates = internal.crate2nixConfigResolved.byCrate;
-
-  # The layers of `crate2nixConfig` (`allCrates`, `localCrates`,
-  # `dependencyCrates`, `crates.<key>`), each evaluated on its own: the
-  # settings as written, before merging them per crate.
-  crate2nixConfigLayers = internal.crate2nixConfigResolved.layers;
-
-  #
-  # "internal" ("private") attributes that may change in every new version of crate2nix.
-  #
-
-  internal = internalLibrary internal // rec {
-    # Build and dependency information for crates.
+    # Build and dependency information for crates (`internal.crates`).
     # Many of the fields are passed one-to-one to buildRustCrate.
     #
     # Noteworthy:
     # * `dependencies`/`buildDependencies`: similar to the corresponding fields for buildRustCrate.
     #   but with additional information which is used during dependency/feature resolution.
+    #   A dependency that is just a string is `{ name = <it>; packageId = <it>; }`.
     # * `resolvedDependencies`: the selected default features reported by cargo - only included for debugging.
     # * `devDependencies` as of now not used by `buildRustCrate` but used to
     #   inject test dependencies into the build (only for the root crate and
     #   workspace members)
-
     crates = {
       "aho-corasick" = rec {
         crateName = "aho-corasick";
@@ -420,10 +226,7 @@ rec {
           "StackOverflowExcept1on"
         ];
         buildDependencies = [
-          {
-            name = "cc";
-            packageId = "cc";
-          }
+          "cc"
         ];
         features = {
         };
@@ -514,14 +317,8 @@ rec {
         readme = "README.md";
         sha256 = "1jczkyxhhxcziakj06cjjzira10k9lpncdsfcj3mbjwvgw23pj72";
         dependencies = [
-          {
-            name = "find-msvc-tools";
-            packageId = "find-msvc-tools";
-          }
-          {
-            name = "shlex";
-            packageId = "shlex";
-          }
+          "find-msvc-tools"
+          "shlex"
         ];
         features = {
           "parallel" = [
@@ -555,10 +352,7 @@ rec {
             packageId = "ciborium-io";
             features = [ "alloc" ];
           }
-          {
-            name = "ciborium-ll";
-            packageId = "ciborium-ll";
-          }
+          "ciborium-ll"
           {
             name = "serde";
             packageId = "serde";
@@ -604,10 +398,7 @@ rec {
         sha256 = "1n8g4j5rwkfs3rzfi6g1p7ngmz6m5yxsksryzf5k72ll7mjknrjp";
         authors = [ "Nathaniel McCallum <npmccallum@profian.com>" ];
         dependencies = [
-          {
-            name = "ciborium-io";
-            packageId = "ciborium-io";
-          }
+          "ciborium-io"
           {
             name = "half";
             packageId = "half";
@@ -689,14 +480,8 @@ rec {
         readme = "README.md";
         sha256 = "141m6d4mgr6rn7bkiv146b6ffqs4vy4a77z0hk6b7vzldv4rgvd0";
         dependencies = [
-          {
-            name = "anstyle";
-            packageId = "anstyle";
-          }
-          {
-            name = "clap_lex";
-            packageId = "clap_lex";
-          }
+          "anstyle"
+          "clap_lex"
         ];
         features = {
           "color" = [ "dep:anstream" ];
@@ -762,18 +547,9 @@ rec {
             packageId = "alloca";
             target = { target, features }: ((target."windows" or false) || (target."unix" or false));
           }
-          {
-            name = "anes";
-            packageId = "anes";
-          }
-          {
-            name = "cast";
-            packageId = "cast";
-          }
-          {
-            name = "ciborium";
-            packageId = "ciborium";
-          }
+          "anes"
+          "cast"
+          "ciborium"
           {
             name = "clap";
             packageId = "clap";
@@ -783,28 +559,16 @@ rec {
               "help"
             ];
           }
-          {
-            name = "criterion-plot";
-            packageId = "criterion-plot";
-          }
-          {
-            name = "itertools";
-            packageId = "itertools";
-          }
+          "criterion-plot"
+          "itertools"
           {
             name = "num-traits";
             packageId = "num-traits";
             usesDefaultFeatures = false;
             features = [ "std" ];
           }
-          {
-            name = "oorandom";
-            packageId = "oorandom";
-          }
-          {
-            name = "page_size";
-            packageId = "page_size";
-          }
+          "oorandom"
+          "page_size"
           {
             name = "plotters";
             packageId = "plotters";
@@ -832,18 +596,9 @@ rec {
             packageId = "serde";
             features = [ "derive" ];
           }
-          {
-            name = "serde_json";
-            packageId = "serde_json";
-          }
-          {
-            name = "tinytemplate";
-            packageId = "tinytemplate";
-          }
-          {
-            name = "walkdir";
-            packageId = "walkdir";
-          }
+          "serde_json"
+          "tinytemplate"
+          "walkdir"
         ];
         features = {
           "async_futures" = [
@@ -892,14 +647,8 @@ rec {
           "Brook Heisler <brookheisler@gmail.com>"
         ];
         dependencies = [
-          {
-            name = "cast";
-            packageId = "cast";
-          }
-          {
-            name = "itertools";
-            packageId = "itertools";
-          }
+          "cast"
+          "itertools"
         ];
 
       };
@@ -1232,14 +981,8 @@ rec {
         sha256 = "0i0czvcvsqq4hrccibq2f23004si5z34zjwdxfmqhlrmm15nbfcz";
         procMacro = true;
         dependencies = [
-          {
-            name = "proc-macro2";
-            packageId = "proc-macro2";
-          }
-          {
-            name = "quote";
-            packageId = "quote";
-          }
+          "proc-macro2"
+          "quote"
           {
             name = "syn";
             packageId = "syn 3.0.10";
@@ -1326,10 +1069,7 @@ rec {
             packageId = "memchr";
             optional = true;
           }
-          {
-            name = "pin-project-lite";
-            packageId = "pin-project-lite";
-          }
+          "pin-project-lite"
           {
             name = "slab";
             packageId = "slab";
@@ -1429,10 +1169,7 @@ rec {
         sha256 = "0jyq42xfa6sghc397mx84av7fayd4xfxr4jahsqv90lmjr5xi8kf";
         authors = [ "Kathryn Long <squeeself@gmail.com>" ];
         dependencies = [
-          {
-            name = "cfg-if";
-            packageId = "cfg-if";
-          }
+          "cfg-if"
           {
             name = "crunchy";
             packageId = "crunchy";
@@ -1471,10 +1208,7 @@ rec {
         procMacro = true;
         authors = [ "David Tolnay <dtolnay@gmail.com>" ];
         buildDependencies = [
-          {
-            name = "rustversion";
-            packageId = "rustversion";
-          }
+          "rustversion"
         ];
 
       };
@@ -1525,10 +1259,7 @@ rec {
         libDoctest = false;
         authors = [ "The wasm-bindgen Developers" ];
         dependencies = [
-          {
-            name = "cfg-if";
-            packageId = "cfg-if";
-          }
+          "cfg-if"
           {
             name = "futures-util";
             packageId = "futures-util";
@@ -1732,10 +1463,7 @@ rec {
         sha256 = "0h984rhdkkqd4ny9cif7y2azl3xdfb7768hb9irhpsch4q3gq787";
         authors = [ "The Rust Project Developers" ];
         buildDependencies = [
-          {
-            name = "autocfg";
-            packageId = "autocfg";
-          }
+          "autocfg"
         ];
         features = {
           "default" = [ "std" ];
@@ -1822,14 +1550,8 @@ rec {
         sha256 = "0ixpy9svpmr2rkzkxvvdpysjjky4gw104d73n7pi2jbs7m06zsss";
         authors = [ "Hao Hou <haohou302@gmail.com>" ];
         dependencies = [
-          {
-            name = "num-traits";
-            packageId = "num-traits";
-          }
-          {
-            name = "plotters-backend";
-            packageId = "plotters-backend";
-          }
+          "num-traits"
+          "plotters-backend"
           {
             name = "plotters-svg";
             packageId = "plotters-svg";
@@ -1943,10 +1665,7 @@ rec {
         sha256 = "0w56sxaa2crpasa1zj0bhxzihlapqfkncggavyngg0w86anf5fji";
         authors = [ "Hao Hou <haohou302@gmail.com>" ];
         dependencies = [
-          {
-            name = "plotters-backend";
-            packageId = "plotters-backend";
-          }
+          "plotters-backend"
         ];
         features = {
           "bitmap_encoder" = [ "image" ];
@@ -1964,10 +1683,7 @@ rec {
           "Alex Crichton <alex@alexcrichton.com>"
         ];
         dependencies = [
-          {
-            name = "unicode-ident";
-            packageId = "unicode-ident";
-          }
+          "unicode-ident"
         ];
         features = {
           "default" = [ "proc-macro" ];
@@ -1985,10 +1701,7 @@ rec {
         sha256 = "1iq6iz61rf76vmj7bvjhvsfcz6509qpbs6chr2yrf3bgfnfmmazk";
         authors = [ "Toby Lawrence <toby@nuclearfurnace.com>" ];
         dependencies = [
-          {
-            name = "crossbeam-utils";
-            packageId = "crossbeam-utils";
-          }
+          "crossbeam-utils"
           {
             name = "libc";
             packageId = "libc";
@@ -1996,10 +1709,7 @@ rec {
               { target, features }:
               (!(("windows" == target."os" or null) || ("wasm32" == target."arch" or null)));
           }
-          {
-            name = "once_cell";
-            packageId = "once_cell";
-          }
+          "once_cell"
           {
             name = "raw-cpuid";
             packageId = "raw-cpuid";
@@ -2077,10 +1787,7 @@ rec {
         sha256 = "11j1lmrjqqnc43bxkrz0xai1g9piw3z9aap53qsj8cnpb7fd1329";
         authors = [ "Gerd Zellweger <mail@gerdzellweger.com>" ];
         dependencies = [
-          {
-            name = "bitflags";
-            packageId = "bitflags";
-          }
+          "bitflags"
         ];
         features = {
           "clap" = [ "dep:clap" ];
@@ -2116,10 +1823,7 @@ rec {
             packageId = "either";
             usesDefaultFeatures = false;
           }
-          {
-            name = "rayon-core";
-            packageId = "rayon-core";
-          }
+          "rayon-core"
         ];
         features = {
           "web_spin_lock" = [
@@ -2136,14 +1840,8 @@ rec {
         readme = "README.md";
         sha256 = "14dbr0sq83a6lf1rfjq5xdpk5r6zgzvmzs5j6110vlv2007qpq92";
         dependencies = [
-          {
-            name = "crossbeam-deque";
-            packageId = "crossbeam-deque";
-          }
-          {
-            name = "crossbeam-utils";
-            packageId = "crossbeam-utils";
-          }
+          "crossbeam-deque"
+          "crossbeam-utils"
         ];
         features = {
           "web_spin_lock" = [ "dep:wasm_sync" ];
@@ -2472,30 +2170,12 @@ rec {
             requiredFeatures = [ ];
           }
         ];
-        localCrate = {
-          relativePath = "";
-          src = localCratesSrc "";
-        };
-        # The source with the default filter. With `localCratesFileset`, the
-        # crate is built from `internal.filesetLocalCrateSrc` instead.
-        src = lib.cleanSourceWith {
-          filter = internal.sourceFilter;
-          src = localCrate.src;
-        };
+        localCrate = "";
         authors = [ "Peter Kolloch <info@eigenvalue.net>" ];
         dependencies = [
-          {
-            name = "quanta";
-            packageId = "quanta";
-          }
-          {
-            name = "thread_local";
-            packageId = "thread_local";
-          }
-          {
-            name = "tracing";
-            packageId = "tracing";
-          }
+          "quanta"
+          "thread_local"
+          "tracing"
           {
             name = "tracing-subscriber";
             packageId = "tracing-subscriber";
@@ -2503,18 +2183,9 @@ rec {
           }
         ];
         devDependencies = [
-          {
-            name = "criterion";
-            packageId = "criterion";
-          }
-          {
-            name = "futures";
-            packageId = "futures";
-          }
-          {
-            name = "indoc";
-            packageId = "indoc";
-          }
+          "criterion"
+          "futures"
+          "indoc"
           {
             name = "tokio";
             packageId = "tokio";
@@ -2680,10 +2351,7 @@ rec {
         readme = "README.md";
         sha256 = "1k5rgrb1glikgq6gqn0lb9zgmj6v6gc1wp5px74xyn2bhpbhgg6y";
         dependencies = [
-          {
-            name = "itoa";
-            packageId = "itoa";
-          }
+          "itoa"
           {
             name = "memchr";
             packageId = "memchr";
@@ -2700,10 +2368,7 @@ rec {
             packageId = "serde_core";
             usesDefaultFeatures = false;
           }
-          {
-            name = "zmij";
-            packageId = "zmij";
-          }
+          "zmij"
         ];
         features = {
           "alloc" = [ "serde_core/alloc" ];
@@ -2732,10 +2397,7 @@ rec {
         sha256 = "1xipjr4nqsgw34k7a2cgj9zaasl2ds6jwn89886kww93d32a637l";
         authors = [ "Eliza Weisman <eliza@buoyant.io>" ];
         dependencies = [
-          {
-            name = "lazy_static";
-            packageId = "lazy_static";
-          }
+          "lazy_static"
         ];
         features = {
           "loom" = [ "dep:loom" ];
@@ -2816,10 +2478,7 @@ rec {
             optional = true;
             usesDefaultFeatures = false;
           }
-          {
-            name = "unicode-ident";
-            packageId = "unicode-ident";
-          }
+          "unicode-ident"
         ];
         features = {
           "default" = [
@@ -2865,10 +2524,7 @@ rec {
             optional = true;
             usesDefaultFeatures = false;
           }
-          {
-            name = "unicode-ident";
-            packageId = "unicode-ident";
-          }
+          "unicode-ident"
         ];
         features = {
           "default" = [
@@ -2906,10 +2562,7 @@ rec {
         sha256 = "0w20g2pfdcp8pz3gds0bzksv6mxk802szca8qlr3701jdm69rn8s";
         authors = [ "Amanieu d'Antras <amanieu@gmail.com>" ];
         dependencies = [
-          {
-            name = "cfg-if";
-            packageId = "cfg-if";
-          }
+          "cfg-if"
         ];
         features = {
         };
@@ -2922,14 +2575,8 @@ rec {
         sha256 = "1g5n77cqkdh9hy75zdb01adxn45mkh9y40wdr7l68xpz35gnnkdy";
         authors = [ "Brook Heisler <brookheisler@gmail.com>" ];
         dependencies = [
-          {
-            name = "serde";
-            packageId = "serde";
-          }
-          {
-            name = "serde_json";
-            packageId = "serde_json";
-          }
+          "serde"
+          "serde_json"
         ];
 
       };
@@ -2941,10 +2588,7 @@ rec {
         sha256 = "04kksrh2zimyd0177vb379h8v26aqd35y5jiv62mvhl69qyjsw7p";
         authors = [ "Tokio Contributors <team@tokio.rs>" ];
         dependencies = [
-          {
-            name = "pin-project-lite";
-            packageId = "pin-project-lite";
-          }
+          "pin-project-lite"
           {
             name = "tokio-macros";
             packageId = "tokio-macros";
@@ -3042,14 +2686,8 @@ rec {
         procMacro = true;
         authors = [ "Tokio Contributors <team@tokio.rs>" ];
         dependencies = [
-          {
-            name = "proc-macro2";
-            packageId = "proc-macro2";
-          }
-          {
-            name = "quote";
-            packageId = "quote";
-          }
+          "proc-macro2"
+          "quote"
           {
             name = "syn";
             packageId = "syn 3.0.10";
@@ -3069,10 +2707,7 @@ rec {
           "Tokio Contributors <team@tokio.rs>"
         ];
         dependencies = [
-          {
-            name = "pin-project-lite";
-            packageId = "pin-project-lite";
-          }
+          "pin-project-lite"
           {
             name = "tracing-attributes";
             packageId = "tracing-attributes";
@@ -3116,14 +2751,8 @@ rec {
           "David Barsky <dbarsky@amazon.com>"
         ];
         dependencies = [
-          {
-            name = "proc-macro2";
-            packageId = "proc-macro2";
-          }
-          {
-            name = "quote";
-            packageId = "quote";
-          }
+          "proc-macro2"
+          "quote"
           {
             name = "syn";
             packageId = "syn 3.0.10";
@@ -3178,18 +2807,9 @@ rec {
         sha256 = "1hs77z026k730ij1a9dhahzrl0s073gfa2hm5p0fbl0b80gmz1gf";
         authors = [ "Tokio Contributors <team@tokio.rs>" ];
         dependencies = [
-          {
-            name = "log";
-            packageId = "log";
-          }
-          {
-            name = "once_cell";
-            packageId = "once_cell";
-          }
-          {
-            name = "tracing-core";
-            packageId = "tracing-core";
-          }
+          "log"
+          "once_cell"
+          "tracing-core"
         ];
         features = {
           "ahash" = [ "dep:ahash" ];
@@ -3394,10 +3014,7 @@ rec {
         sha256 = "00sl8ykyfwcpr9xwdjh1nawdkjhz0238a398h94n1i2jfidjjbml";
         authors = [ "Andrew Gallant <jamslam@gmail.com>" ];
         dependencies = [
-          {
-            name = "same-file";
-            packageId = "same-file";
-          }
+          "same-file"
           {
             name = "winapi-util";
             packageId = "winapi-util";
@@ -3435,18 +3052,9 @@ rec {
         sha256 = "071xi9mqha1vdrxsjgndjgcf0azkl8g5yahkn2qbiiynvla1q650";
         authors = [ "The wasm-bindgen Developers" ];
         dependencies = [
-          {
-            name = "cfg-if";
-            packageId = "cfg-if";
-          }
-          {
-            name = "wasm-bindgen-macro";
-            packageId = "wasm-bindgen-macro";
-          }
-          {
-            name = "wasm-bindgen-shared";
-            packageId = "wasm-bindgen-shared";
-          }
+          "cfg-if"
+          "wasm-bindgen-macro"
+          "wasm-bindgen-shared"
         ];
         buildDependencies = [
           {
@@ -3481,14 +3089,8 @@ rec {
         procMacro = true;
         authors = [ "The wasm-bindgen Developers" ];
         dependencies = [
-          {
-            name = "quote";
-            packageId = "quote";
-          }
-          {
-            name = "wasm-bindgen-macro-support";
-            packageId = "wasm-bindgen-macro-support";
-          }
+          "quote"
+          "wasm-bindgen-macro-support"
         ];
         features = {
           "strict-macro" = [ "wasm-bindgen-macro-support/strict-macro" ];
@@ -3501,18 +3103,9 @@ rec {
         sha256 = "0fm58fh6gkhlmi15rhzvcgz35x5s6kkvi9ik3s1vsmg4h11bb91c";
         authors = [ "The wasm-bindgen Developers" ];
         dependencies = [
-          {
-            name = "bumpalo";
-            packageId = "bumpalo";
-          }
-          {
-            name = "proc-macro2";
-            packageId = "proc-macro2";
-          }
-          {
-            name = "quote";
-            packageId = "quote";
-          }
+          "bumpalo"
+          "proc-macro2"
+          "quote"
           {
             name = "syn";
             packageId = "syn 3.0.10";
@@ -3523,10 +3116,7 @@ rec {
               "extra-traits"
             ];
           }
-          {
-            name = "wasm-bindgen-shared";
-            packageId = "wasm-bindgen-shared";
-          }
+          "wasm-bindgen-shared"
         ];
         features = {
           "extra-traits" = [ "syn/extra-traits" ];
@@ -3540,10 +3130,7 @@ rec {
         sha256 = "17iq85zyk1z7hq533c0apj5ix0y0ks35fbszxv31cl3jk0vrq7rv";
         authors = [ "The wasm-bindgen Developers" ];
         dependencies = [
-          {
-            name = "unicode-ident";
-            packageId = "unicode-ident";
-          }
+          "unicode-ident"
         ];
 
       };
@@ -5497,14 +5084,8 @@ rec {
         sha256 = "152zqmh8f9dw9r8aifajs9q24i3pz4108ybj8p5wzcyfjqxwm6zq";
         procMacro = true;
         dependencies = [
-          {
-            name = "proc-macro2";
-            packageId = "proc-macro2";
-          }
-          {
-            name = "quote";
-            packageId = "quote";
-          }
+          "proc-macro2"
+          "quote"
           {
             name = "syn";
             packageId = "syn 2.0.119";
@@ -5525,68 +5106,20 @@ rec {
         };
       };
     };
-
-    # The package ids of the workspace members, whose features are unified
-    # with featureUnification = "workspace".
-    workspaceMemberIds = [ "reqray" ];
-
-    # The feature options `cargo metadata` resolved the features of this file
-    # with (`resolvedDefaultFeatures`), from the options of `crate2nix
-    # generate`; the features that featureUnification = "metadata" builds.
-    cargoMetadataFeatureOptions = [ "--all-features" ];
-
-    # The cargo profiles of the workspace with the settings of the
-    # `[profile.*]` sections of the root Cargo.toml, `inherits` resolved.
-    # Cargo's built-in defaults are added with `cargoProfileDefaults`.
-    profilesFromCargoToml = {
-      bench = {
-        codegen-units = 16;
-        debug = false;
-        debug-assertions = false;
-        inherits = "release";
-        lto = false;
-        opt-level = 3;
-        overflow-checks = true;
-        strip = "none";
-      };
-      dev = {
-        debug = "line-tables-only";
-        package = {
-          "*" = {
-            debug = false;
-          };
-        };
-      };
-      release = {
-        codegen-units = 16;
-        debug = false;
-        debug-assertions = false;
-        lto = false;
-        opt-level = 3;
-        overflow-checks = true;
-        strip = "none";
-      };
-      test = {
-        debug = "line-tables-only";
-        inherits = "dev";
-        package = {
-          "*" = {
-            debug = false;
-          };
-        };
-      };
-    };
-
-    # The directories whose `.cargo/config.toml` is read with
-    # `dotCargoConfig = true`, innermost first: the workspace root and its
-    # parents, as far as they are in the same source.
-    dotCargoConfigDirs = [
-      ./.
-      ../.
-      ../..
-    ];
-    dotCargoConfigLib = cargoNixLib.dotCargoConfigLib { inherit lib; };
-
-    inherit crate2nixConfigLib;
   };
+in
+# The attributes of `cargoNix`, written out so that they can be listed
+# without calling the library (e.g. `callPackage` or `nix flake show` on a
+# file whose library is missing).
+{
+  inherit (cargoNix) rootCrate;
+  inherit (cargoNix) workspaceMembers checks allWorkspaceMembersChecks;
+  inherit (cargoNix)
+    allWorkspaceMembers
+    defaultLocalCratesFileset
+    crate2nixConfig
+    crate2nixConfigCrates
+    crate2nixConfigLayers
+    internal
+    ;
 }
