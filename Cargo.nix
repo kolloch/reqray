@@ -71,7 +71,9 @@ let
   #
   # * "public" attributes that we attempt to keep stable with new versions of
   #   crate2nix: `rootCrate` (if there is a root crate), `workspaceMembers`,
-  #   `checks`, `allWorkspaceMembersChecks`, `allWorkspaceMembers`,
+  #   `checks`, `allWorkspaceMembersChecks`,
+  #   `allWorkspaceMembersTestBuildOnly`, `allWorkspaceMembers`,
+  #   `crateGraph`, `crateGraphJson`,
   #   `registries` (with alternative registries), `defaultLocalCratesFileset`,
   #   `crate2nixConfig`, `crate2nixConfigCrates`, `crate2nixConfigLayers`.
   # * `rootCrate` and each of `workspaceMembers.<name>` have: `packageId`,
@@ -2163,12 +2165,20 @@ let
             unused_qualifications = "warn";
           };
         };
+        hasLib = true;
+        integrationTestNames = [ "stress" ];
         testTargets = [
           {
             name = "stress";
             path = "tests/stress.rs";
             requiredFeatures = [ ];
           }
+        ];
+        sourceRoots = [
+          "benches/overhead.rs"
+          "examples/nested.rs"
+          "src/lib.rs"
+          "tests/stress.rs"
         ];
         localCrate = "";
         authors = [ "Peter Kolloch <info@eigenvalue.net>" ];
@@ -5113,9 +5123,16 @@ in
 # file whose library is missing).
 {
   inherit (cargoNix) rootCrate;
-  inherit (cargoNix) workspaceMembers checks allWorkspaceMembersChecks;
+  inherit (cargoNix)
+    workspaceMembers
+    checks
+    allWorkspaceMembersChecks
+    allWorkspaceMembersTestBuildOnly
+    ;
   inherit (cargoNix)
     allWorkspaceMembers
+    crateGraph
+    crateGraphJson
     defaultLocalCratesFileset
     crate2nixConfig
     crate2nixConfigCrates
